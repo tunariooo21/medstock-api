@@ -5,7 +5,12 @@ from sqlmodel import create_engine
 
 load_dotenv()
 
-DATABASE_URL = os.environ["DATABASE_URL"]
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if not DATABASE_URL:
+    raise RuntimeError(
+        "DATABASE_URL mühit dəyişəni yoxdur. "
+        ".env.example-ı kopyalayıb .env yaradın və bağlantı sətrini yazın."
+    )
 
 # SQLAlchemy-nin psycopg 3 sürücüsünü seçməsi üçün
 for prefiks in ("postgres://", "postgresql://"):

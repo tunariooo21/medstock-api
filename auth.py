@@ -23,7 +23,12 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from security import parol_hashle, parol_yoxla
 
 # database.py import edildikdə .env oxunur. Açar yoxdursa server işə düşmür.
-GIZLI_ACAR = os.environ["JWT_SECRET"]
+GIZLI_ACAR = os.environ.get("JWT_SECRET")
+if not GIZLI_ACAR:
+    raise RuntimeError(
+        "JWT_SECRET mühit dəyişəni yoxdur. "
+        ".env.example-ı kopyalayıb .env yaradın (ən azı 32 simvolluq təsadüfi açar)."
+    )
 ALQORITM = "HS256"
 TOKEN_MUDDETI = timedelta(days=7)
 
