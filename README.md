@@ -31,17 +31,17 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-## Cədvəlləri yaratmaq, miqrasiyalar və demo məlumat
+## Cədvəlləri yaratmaq və demo məlumat (yeni baza / lokal sınaq)
 
 ```powershell
-python create_tables.py        # cədvəlləri yarat (RLS-i açır)
-python migrate_profile.py      # users profil sahələri
-python migrate_history.py      # record_audits
-python migrate_stock_requests.py
-python migrate_reversals.py    # D4+D5: esas_id/sebeb sahələri, password_resets silinir
+python create_tables.py        # bütün cədvəlləri cari sxemlə yarat (Postgres-də RLS-i açır)
 python seed_demo.py            # D8: yalnız BOŞ cədvəlləri doldurur (təkrar təhlükəsizdir)
 python seed_settings.py        # asagi_qaliq_hedd = 20 (boşdursa)
 ```
+
+`create_tables.py` bütün cədvəlləri və sütunları (o cümlədən `users.token_versiya`)
+cari modelə uyğun yaradır, ona görə yeni bazada əlavə miqrasiya lazım deyil.
+Lokal SQLite ilə sınaq üçün `.env`-də `DATABASE_URL=sqlite:///./medstock.db` yazmaq kifayətdir.
 
 `seed_demo.py` heç bir mövcud sətri dəyişmir; yalnız boş cədvəlləri doldurur və
 təkrar işə salındıqda heç nə etmir. Bütün adlar uydurmadır və yalnız bu fayldadır.
@@ -49,6 +49,22 @@ Yaradılan demo hesabların loginləri/parolu skriptin sonunda çap olunur (test
 təhvil verməzdən əvvəl silin və ya deaktiv edin).
 
 `seed.py` köhnə sadə test skriptidir (admin parolunu interaktiv soruşur).
+
+### Mövcud bazanı yeniləmək (miqrasiyalar)
+
+Köhnə bazada çatışmayan sütun/cədvəlləri əlavə etmək üçün skriptləri növbə ilə bir dəfə
+işə salın (PostgreSQL üçündür, təkrar işə salmaq təhlükəsizdir):
+
+```powershell
+python migrate_profile.py        # users profil sahələri (email, telefon, whatsapp)
+python migrate_history.py        # record_audits cədvəli
+python migrate_stock_requests.py # stock_requests, notifications, user_photos
+python migrate_reversals.py      # D4+D5: esas_id/sebeb sahələri, password_resets silinir
+python migrate_token_versiya.py  # N2: users.token_versiya (köhnə tokenlərin ləğvi)
+```
+
+SQLite bu miqrasiyaları dəstəkləmir (`ADD COLUMN IF NOT EXISTS` yoxdur); lokal SQLite
+faylını yenidən yaratmaq üçün sadəcə `create_tables.py`-ı təmiz fayl üzərində işə salın.
 
 ## İşə salma
 
@@ -78,8 +94,22 @@ cron xidməti (məs. cron-job.org) eyni ünvana gündəlik GET sorğusu göndər
 - İstifadəçini yalnız admin paneldən admin yaradır/deaktiv edir (`Aktiv` işarəsi).
 - Şifrəni dəyişmək üçün admin paneldə istifadəçinin redaktə formasında `Şifrə` sahəsini
   doldurmaq kifayətdir (gizli sahə, ən azı 8 simvol, bcrypt ilə hash-lənir). Sahə boş
-  buraxılarsa şifrə dəyişmir.
+  buraxılarsa şifrə dəyişmir. Yeni istifadəçi yaradarkən şifrə məcburidir.
 - `password_resets` cədvəli və e-poçt xidməti (`email_service.py`) silinib.
+
+## Giriş limiti və tokenlərin ləğvi (N1, N2)
+
+- **N1 — brute-force limiti:** `POST /auth/login` üçün eyni login ilə (böyük/kiçik hərf
+  fərq etməz) 15 dəqiqə ərzində 5 səhv parol cəhdindən sonra 6-cı cəhd — parolu düzgün
+  olsa belə — `429` qaytarır:
+  `{"detail": "Çox sayda yanlış giriş cəhdi. 15 dəqiqə sonra yenidən cəhd edin"}`.
+  Uğurlu giriş sayğacı sıfırlayır; 15 dəqiqə keçəndə köhnə cəhdlər silinir.
+  Sayğac proses yaddaşındadır (Render-də bir worker); server yenidən başlayanda sıfırlanır.
+- **N2 — token versiyası:** JWT-də `tv` (token_versiya) sahəsi var və hər sorğuda
+  `users.token_versiya` ilə müqayisə olunur. Admin paneldə istifadəçinin şifrəsi
+  dəyişəndə və ya istifadəçi deaktiv ediləndə `token_versiya` 1 artır; köhnə tokenlər
+  dərhal etibarsız olur (`GET /me` → `401 "Token etibarsızdır, yenidən daxil olun"`).
+  Şifrəni dəyişmədən adi redaktə və ya yenidən aktivləşdirmə versiyanı artırmır.
 
 ## Qeydlərin əks etdirilməsi (D5)
 
@@ -115,7 +145,8 @@ Testlər SQLite üzərində işləyir, real bazaya toxunmur:
 $env:PYTHONIOENCODING = "utf-8"   # Windows konsolunda "ə" çapı üçün vacibdir
 python test_fixes.py              # D1, D3–D7, D9: health, silinmiş endpointlər, reverse, audit, /stock from/to, AZ validasiya
 python test_stock_requests.py     # 21 unittest: stok tələbləri, tarixçə, Excel ixracı
-python test_auth.py               # köhnə smoke test (register/forgot silindiyi üçün yenilənməlidir)
+python test_auth.py               # auth smoke: login, /me, profil, şəkil, silinmiş endpointlər
+python test_n1_n2.py              # N1: 5 səhv cəhddən sonra 429; N2: şifrə sıfırlama/deaktivasiya köhnə tokeni ləğv edir
 ```
 
 ## Fayl xəritəsi

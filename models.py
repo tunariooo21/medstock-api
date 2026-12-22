@@ -31,6 +31,8 @@ class User(SQLModel, table=True):
     whatsapp: str | None = None
     manager_id: int | None = Field(default=None, foreign_key="users.id", index=True)
     active: bool = True
+    # N2: şifrə sıfırlananda/deaktiv ediləndə artırılır; JWT-dəki "tv" ilə müqayisə olunur
+    token_versiya: int = Field(default=0, nullable=False)
     created_at: datetime = yaradilma_vaxti()
     created_by: int | None = yaradan()
 

@@ -1,9 +1,10 @@
 from sqladmin import Admin, ModelView
 from sqladmin.authentication import AuthenticationBackend
+from sqladmin.forms import ModelConverter
 from sqladmin.i18n import I18nConfig
 from sqlmodel import Session, select
 from starlette.requests import Request
-from wtforms import PasswordField, SelectField
+from wtforms import PasswordField, SelectField, validators as wtvalidators
 
 from auth import GIZLI_ACAR
 from database import engine
@@ -67,10 +68,26 @@ class IzMixin:
         kim_yaratdi(model, is_created, request)
 
 
+class _UserFormConverter(ModelConverter):
+    """Şifrə sahəsi redaktədə boş buraxıla bilər (boşdursa şifrə dəyişmir)."""
+
+    def _prepare_column(self, prop, form_include_pk, kwargs):
+        kwargs = super()._prepare_column(prop, form_include_pk, kwargs)
+        if kwargs is not None and prop.key == "parol_hash":
+            kwargs["validators"] = [
+                v
+                for v in kwargs["validators"]
+                if not isinstance(v, wtvalidators.InputRequired)
+            ]
+            kwargs["description"] = "Boş buraxsanız şifrə dəyişmir"
+        return kwargs
+
+
 class UserAdmin(ModelView, model=User):
     name = "İstifadəçi"
     name_plural = "İstifadəçilər"
     icon = "fa-solid fa-user"
+    form_converter = _UserFormConverter
 
     can_delete = False  # silmək əvəzinə "Aktiv" işarəsi götürülür
 
@@ -121,14 +138,22 @@ class UserAdmin(ModelView, model=User):
 
     async def on_model_change(self, data, model, is_created, request) -> None:
         parol = (data.get("parol_hash") or "").strip()
+        versiya_artir = False
         if parol:
             if len(parol) < 8:
                 raise ValueError("Şifrə ən azı 8 simvol olmalıdır")
             data["parol_hash"] = parol_hashle(parol)
+            if not is_created:
+                versiya_artir = True
         elif is_created:
             raise ValueError("Yeni istifadəçi üçün şifrə tələb olunur")
         else:
             data.pop("parol_hash", None)  # boş buraxılıb: şifrə dəyişmir
+        # N2: şifrə sıfırlananda və ya istifadəçi deaktiv ediləndə köhnə tokenlər etibarsız olur
+        if not is_created and model.active and not data.get("active", True):
+            versiya_artir = True
+        if versiya_artir:
+            model.token_versiya = (model.token_versiya or 0) + 1
         kim_yaratdi(model, is_created, request)
 
 
