@@ -176,6 +176,7 @@ class StockMovement(SQLModel, table=True):
     say: int
     tarix: date
     sebeb: str | None = None
+    esas_id: int | None = Field(default=None, foreign_key="stock_movements.id", index=True)
     created_at: datetime = yaradilma_vaxti()
     created_by: int | None = yaradan()
 
@@ -196,12 +197,14 @@ class Prescription(SQLModel, table=True):
     doctor_id: int = Field(foreign_key="doctors.id")
     say: int  # resept sayı
     tarix: date
+    sebeb: str | None = Field(default=None, max_length=300)
+    esas_id: int | None = Field(default=None, foreign_key="prescriptions.id", index=True)
     created_at: datetime = yaradilma_vaxti()
     created_by: int | None = yaradan()
 
 
 class RecordAudit(SQLModel, table=True):
-    """Qeyd düzəlişi/silmə tarixçəsi (audit jurnalı)."""
+    """Qeyd əks etdirmə tarixçəsi (audit jurnalı)."""
 
     __tablename__ = "record_audits"
     __table_args__ = (Index("ix_record_audits_entity", "entity", "entity_id"),)
@@ -209,7 +212,7 @@ class RecordAudit(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     entity: str  # "movement" və ya "prescription"
     entity_id: int
-    action: str  # "update" və ya "delete"
+    action: str  # "reverse"
     evvelki: str | None = None  # JSON görüntüsü
     sonraki: str | None = None  # JSON görüntüsü
     user_id: int | None = Field(default=None, foreign_key="users.id")
@@ -303,19 +306,3 @@ class UserPhoto(SQLModel, table=True):
 
     user_id: int = Field(foreign_key="users.id", primary_key=True)
     data: str
-
-
-class PasswordReset(SQLModel, table=True):
-    """Şifrə bərpası üçün e-poçtla göndərilən birdəfəlik kod."""
-
-    __tablename__ = "password_resets"
-
-    id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="users.id", index=True)
-    kod_hash: str
-    bitme: datetime
-    istifade: bool = False
-    cehd: int = 0
-    created_at: datetime = yaradilma_vaxti()
-
-    user: Optional["User"] = Relationship()

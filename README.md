@@ -2,7 +2,8 @@
 
 Tibbi nümayəndələrin stok, satış, resept və aylıq hesabat işini mobil tətbiqə köçürən
 sistemin **FastAPI** serveri. Baza: Supabase (PostgreSQL). Admin panel: SQLAdmin (`/admin`).
-Ətraflı tələblər üçün layihə kökündəki Texniki Tapşırığa (TT) və `../README.md` statusuna baxın.
+
+Canlı API: https://medstock-api-crkz.onrender.com
 
 ## Tələblər
 
@@ -30,22 +31,24 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-## Cədvəlləri yaratmaq və test məlumatı
+## Cədvəlləri yaratmaq, miqrasiyalar və demo məlumat
 
 ```powershell
-python create_tables.py   # 19 cədvəl + Supabase-də RLS-i açır
-python seed.py            # 3 region, 3 dərman, 2 klinika, 4 həkim, 3 aptek/depo, test istifadəçiləri
-python seed_settings.py   # asagi_qaliq_hedd = 20
+python create_tables.py        # cədvəlləri yarat (RLS-i açır)
+python migrate_profile.py      # users profil sahələri
+python migrate_history.py      # record_audits
+python migrate_stock_requests.py
+python migrate_reversals.py    # D4+D5: esas_id/sebeb sahələri, password_resets silinir
+python seed_demo.py            # D8: yalnız BOŞ cədvəlləri doldurur (təkrar təhlükəsizdir)
+python seed_settings.py        # asagi_qaliq_hedd = 20 (boşdursa)
 ```
 
-`seed.py` admin parolunu interaktiv soruşur (ən azı 12 simvol). Test istifadəçiləri:
+`seed_demo.py` heç bir mövcud sətri dəyişmir; yalnız boş cədvəlləri doldurur və
+təkrar işə salındıqda heç nə etmir. Bütün adlar uydurmadır və yalnız bu fayldadır.
+Yaradılan demo hesabların loginləri/parolu skriptin sonunda çap olunur (test üçündür,
+təhvil verməzdən əvvəl silin və ya deaktiv edin).
 
-| Login | Parol (yalnız test üçündür!) | Rol |
-|---|---|---|
-| `menecer1` | `Test-Menecer-1` | manager |
-| `numayende1` | `Test-Numayende-1` | representative |
-
-> ⚠️ Təhvil verməzdən əvvəl test parollarını dəyişin (TT, bölmə 9).
+`seed.py` köhnə sadə test skriptidir (admin parolunu interaktiv soruşur).
 
 ## İşə salma
 
@@ -55,7 +58,54 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 
 - API sənədi (Swagger): http://127.0.0.1:8000/docs
 - Admin panel: http://127.0.0.1:8000/admin — yalnız `rol = "admin"` istifadəçisi girə bilər
-- Yoxlama: `GET /` → `{"mesaj": "MedStock API işləyir"}`
+- Sağlamlıq yoxlaması: `GET /health` → baza işləyirsə `200 {"status":"ok",...}`,
+  əks halda `503 {"status":"xeta",...}`
+- Bütün API xətaları (`detail`) və validasiya (422) mesajları Azərbaycan dilindədir.
+
+### Supabase-in oyanıq qalması (D1)
+
+Supabase pulsuz layihəsi hərəkətsizlikdən sonra fasiləyə düşür. `.github/workflows/health.yml`
+hər gün saat 05:17 UTC-də (Bakı vaxtı 09:17) `GET /health` endpoint-inə zəng edir.
+Workflow yalnız default branch-də işləyir; GitHub → Actions → "Gündəlik /health yoxlaması"
+bölməsindən `Run workflow` ilə əl ilə də yoxlamaq olar. Alternativ olaraq hər hansı pulsuz
+cron xidməti (məs. cron-job.org) eyni ünvana gündəlik GET sorğusu göndərə bilər.
+
+## Şifrə qaydası (D3, D4)
+
+- İctimai qeydiyyat (`POST /auth/register`) və özünə xidmət şifrə bərpası
+  (`/auth/forgot-password`, `/auth/verify-code`, `/auth/reset-password`, `/me/password`)
+  **yoxdur**.
+- İstifadəçini yalnız admin paneldən admin yaradır/deaktiv edir (`Aktiv` işarəsi).
+- Şifrəni dəyişmək üçün admin paneldə istifadəçinin redaktə formasında `Şifrə` sahəsini
+  doldurmaq kifayətdir (gizli sahə, ən azı 8 simvol, bcrypt ilə hash-lənir). Sahə boş
+  buraxılarsa şifrə dəyişmir.
+- `password_resets` cədvəli və e-poçt xidməti (`email_service.py`) silinib.
+
+## Qeydlərin əks etdirilməsi (D5)
+
+Stok hərəkətləri və reseptlər **dəyişdirilmir və silinmir**. Səhv qeyd üçün əks qeyd yaradılır:
+
+- `POST /movements/{id}/reverse` və `POST /prescriptions/{id}/reverse`
+- Bədən: `{"sebeb": "..."}` — səbəb məcburidir.
+- Yeni qeyd `esas_id` ilə orijinala bağlanır, orijinal dəyişmir; bütün cəmlərdə (qalıq,
+  satış, resept, hesabatlar) təsiri sıfırlayır.
+- Hər qeyd yalnız bir dəfə əks etdirilə bilər (təkrar cəhd → `409`), əks qeydin özü də
+  əks etdirilə bilməz.
+- İcazə: admin hamısını; `daxilolma` yalnız admin; nümayəndə yalnız öz qeydini öz
+  regionlarında; menecer yalnız öz işçilərinin (və özünün) qeydlərini öz regionlarında.
+- Hər əks əməliyyat `record_audits` cədvəlinə `action="reverse"` ilə yazılır.
+  `GET /history/audit?entity=movement|prescription&entity_id=...` yalnız aidiyyəti olan
+  istifadəçilərə açıqdır (D6): region icazəsi, menecer üçün əlavə olaraq yalnız öz işçiləri.
+
+## Stok tarix aralığı (D7)
+
+`GET /stock` parametrləri:
+
+- `region` (məcburi), `medicine` (istəyə görə)
+- `month=YYYY-MM` — köhnə üsul, cari ay susmaya görə
+- `from=YYYY-MM-DD&to=YYYY-MM-DD` — satış və reseptlər bu aralıq üzrə, qalıq `to`
+  tarixinə qədər hesablanır. `from`/`to` birlikdə verilməlidir, `month` ilə birlikdə
+  verilməz, `from > to` və gələcək tarix → `422`.
 
 ## Testlər
 
@@ -63,39 +113,38 @@ Testlər SQLite üzərində işləyir, real bazaya toxunmur:
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"   # Windows konsolunda "ə" çapı üçün vacibdir
-python test_auth.py               # register/login/forgot/reset/profile axını
+python test_fixes.py              # D1, D3–D7, D9: health, silinmiş endpointlər, reverse, audit, /stock from/to, AZ validasiya
 python test_stock_requests.py     # 21 unittest: stok tələbləri, tarixçə, Excel ixracı
+python test_auth.py               # köhnə smoke test (register/forgot silindiyi üçün yenilənməlidir)
 ```
-
-`PYTHONIOENCODING` qurulmasa `test_auth.py` məntiq xətası ilə yox, konsolun
-`cp1252` kodlaşdırmasında `UnicodeEncodeError` ilə yıxılır (2026-12-08-də təsdiqlənib).
 
 ## Fayl xəritəsi
 
 | Fayl | Nədir |
 |---|---|
-| `main.py` | `FastAPI` tətbiqi, CORS, bütün router-lər, `/admin` quraşdırma |
-| `models.py` | SQLModel cədvəlləri (19): users, regions, user_regions, points, clinics, doctors, medicines, medicine_prices, stock_movements, prescriptions, record_audits, monthly_reports(+rows), settings, stock_requests(+rows), notifications, user_photos, password_resets |
-| `database.py` | `DATABASE_URL`-dən engine; `postgres://` → `postgresql+psycopg://` çevirməsi |
-| `auth.py` | JWT (7 gün), `/auth/login`, `/auth/register`, `/auth/forgot-password`, `/auth/verify-code`, `/auth/reset-password`, `/me`, profil/şəkil, `/me/password`; `cari_user` + `rol_teleb_et` dependency-ləri |
+| `main.py` | `FastAPI` tətbiqi, CORS, `/health`, Azərbaycanca xəta handler-ləri, bütün router-lər, `/admin` |
+| `models.py` | SQLModel cədvəlləri: users, regions, user_regions, points, clinics, doctors, medicines, medicine_prices, stock_movements, prescriptions, record_audits, monthly_reports(+rows), settings, stock_requests(+rows), notifications, user_photos |
+| `database.py` | `DATABASE_URL`-dən engine |
+| `auth.py` | JWT (7 gün), `/auth/login`, `/me`, profil/şəkil |
 | `security.py` | bcrypt parol hash/yoxlama |
-| `admin_panel.py` | SQLAdmin `/admin`: istifadəçilər, regionlar, klinikalar, həkimlər, aptek/depo, dərmanlar, qiymətlər, stok daxilolmaları, ayarlar |
-| `routes_stock.py` | `GET /stock`, `POST /movements`, `POST /prescriptions`, `GET /me/recent` |
+| `admin_panel.py` | SQLAdmin `/admin` (Azərbaycan dilində): istifadəçilər, regionlar, klinikalar, həkimlər, aptek/depo, dərmanlar, qiymətlər, stok hərəkətləri, ayarlar |
+| `routes_stock.py` | `GET /stock` (month və ya from/to), `POST /movements`, `POST /prescriptions`, `GET /me/recent` |
 | `routes_reports.py` | Nümayəndənin aylıq hesabatı: oxu / saxla (PUT) / göndər |
-| `routes_summary.py` | `GET /reports/summary` — qrafiklər üçün hazır cəmlər (son 6 ay, dərman, həkim, işçi, region) |
+| `routes_summary.py` | `GET /reports/summary` — qrafiklər üçün hazır cəmlər |
 | `routes_manager.py` | Menecer: işçilərin hesabatları, təsdiqlə/geri qaytar, geri qaytarmalar |
 | `routes_prices.py` | `GET/POST /prices` (cari qiymət + tarixçə) |
-| `routes_reference.py` | `/regions`, `/medicines`, `/doctors` (region icazəsi yoxlanılır) |
-| `routes_stock_requests.py` | Stok tələbləri + bildirişlər (TT-dən əlavə funksiya) |
-| `routes_history.py` | `/history`, Excel ixracı, qeyd düzəliş/silmə + audit (TT-dən əlavə) |
-| `email_service.py` | SMTP ilə şifrə bərpa kodu; SMTP yoxdursa demo rejimi |
+| `routes_reference.py` | `/regions`, `/medicines`, `/doctors` |
+| `routes_stock_requests.py` | Stok tələbləri + bildirişlər |
+| `routes_history.py` | `/history`, Excel ixracı, əks qeydlər (`.../reverse`), `/history/audit` |
+| `seed_demo.py` | D8 demo məlumat skripti (yalnız boş cədvəllər) |
+| `migrate_*.py` | Miqrasiya skriptləri (təkrar işə salma təhlükəsizdir) |
 
 ## Əsas qayda: qalıq
 
 Qalıq heç vaxt əllə yazılmır:
 
 ```
-Qalıq = daxilolmalar + geri qaytarmalar − satışlar   (seçilmiş tarixə qədər)
+Qalıq = daxilolmalar + geri qaytarmalar − satışlar   (əks qeydlərlə birlikdə, seçilmiş tarixə qədər)
 ```
 
 Hesablama SQL `SUM/GROUP BY` ilə aparılır. Qiymət dəyişəndə köhnə sətir silinmir,
@@ -104,19 +153,15 @@ yeni sətir əlavə olunur. Silmə əvəzinə `active = false`.
 ## Render-ə yerləşdirmə
 
 1. Kod GitHub-a yüklənir; `.env` yüklənmir (`.gitignore`-da var).
-2. Render → New Web Service → repo, region Frankfurt.
+2. Render → Web Service → repo, region Frankfurt.
 3. Build: `pip install -r requirements.txt`
    Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-4. Environment variables: `DATABASE_URL`, `JWT_SECRET` (+ istəyə görə SMTP).
+4. Environment variables: `DATABASE_URL`, `JWT_SECRET`.
 5. `git push`-dan sonra Render avtomatik yenidən qurur.
-
-Hazırda canlı ünvan: https://medstock-api-crkz.onrender.com (`GET /` 200 qaytarır).
+6. Yeni miqrasiyalar (`migrate_*.py`) deploy-dan əvvəl bir dəfə işə salınmalıdır.
 
 ## Təhlükəsizlik qeydləri
 
 - Parollar bcrypt hash ilə saxlanılır; sərt kodlu login yoxdur.
 - Hər qorunan endpoint rolu serverdə yoxlayır (401 token yoxdur/vaxtı bitib, 403 rol icazəsiz).
-- ⚠️ **SMTP qurulu deyilsə** (`SMTP_HOST/USER/PASS` boşdur) `/auth/forgot-password`
-  demo rejimində təsdiq kodunu **API cavabında qaytarır**. Real istifadə üçün SMTP
-  qurun və ya demo rejimini söndürün — bu, qərara ehtiyac duyulan məsələdir.
-- Test istifadəçilərinin parollarını təhvil verməzdən əvvəl dəyişin.
+- Admin panel susmaya görə Azərbaycan dilindədir (`sqladmin` `I18nConfig`, `babel` tələb olunur).

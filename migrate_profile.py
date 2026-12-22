@@ -13,18 +13,8 @@ KOMUTLAR = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS telefon VARCHAR",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp VARCHAR",
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)",
-    """
-    CREATE TABLE IF NOT EXISTS password_resets (
-        id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES users(id),
-        kod_hash VARCHAR NOT NULL,
-        bitme TIMESTAMP WITH TIME ZONE NOT NULL,
-        istifade BOOLEAN NOT NULL DEFAULT FALSE,
-        cehd INTEGER NOT NULL DEFAULT 0,
-        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS ix_password_resets_user_id ON password_resets (user_id)",
+    # D4: password_resets cədvəli artıq istifadə olunmur (migrate_reversals.py onu silir)
+    "DROP TABLE IF EXISTS password_resets",
 ]
 
 

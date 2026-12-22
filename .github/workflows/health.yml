@@ -1,0 +1,19 @@
+name: Gündəlik /health yoxlaması
+
+on:
+  schedule:
+    # Hər gün saat 05:17 UTC (Bakı vaxtı ilə 09:17) — Supabase-in fasiləyə düşməsinin qarşısını alır
+    - cron: "17 5 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: API /health endpoint-ini yoxla
+        run: |
+          # Render pulsuz instans soyuq başlaya bilər — uzun timeout və təkrar cəhdlər
+          curl --fail --silent --show-error \
+            --max-time 150 --retry 3 --retry-delay 20 --retry-all-errors \
+            https://medstock-api-crkz.onrender.com/health
+          echo

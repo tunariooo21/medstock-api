@@ -10,7 +10,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from auth import rol_teleb_et
@@ -27,9 +27,11 @@ from models import (
 )
 from routes_reference import istifadeci_regionlari
 from routes_reports import BAKI, ay_oxu
+from routes_stock import nokte_qaliqi
 
 router = APIRouter()
 OXUYAN = rol_teleb_et("representative", "manager")
+QEYD_ETMEK = rol_teleb_et("representative", "manager", "admin")
 
 M = StockMovement
 LIMIT = 500
@@ -50,10 +52,6 @@ def ay_son_gunu(ay: date) -> date:
     return date(ay.year, ay.month, calendar.monthrange(ay.year, ay.month)[1])
 
 
-def catma_icazesi_var(user: User, created_by: int | None) -> bool:
-    return user.rol == "manager" or created_by == user.id
-
-
 def region_yoxla(session: Session, region: int, user: User) -> str:
     regionlar = istifadeci_regionlari(session, user)
     if region not in regionlar:
@@ -66,12 +64,14 @@ def hereket_kart(m: M, d: Medicine, p: Point, yaradan: User | None) -> dict:
         "entity": "movement",
         "id": m.id,
         "point_id": p.id,
+        "region_id": p.region_id,
         "novu": m.novu,
         "derman": d.ad,
         "point_ad": p.ad,
         "say": m.say,
         "tarix": m.tarix.isoformat(),
         "sebeb": m.sebeb,
+        "esas_id": m.esas_id,
         "user_ad": yaradan.ad if yaradan else None,
         "created_by": m.created_by,
         "created_at": m.created_at.isoformat() if m.created_at else None,
@@ -85,13 +85,15 @@ def resept_kart(
         "entity": "prescription",
         "id": r.id,
         "point_id": p.id,
+        "region_id": p.region_id,
         "novu": "resept",
         "derman": d.ad,
         "point_ad": p.ad,
         "say": r.say,
         "tarix": r.tarix.isoformat(),
         "hekim": h.ad if h else None,
-        "sebeb": None,
+        "sebeb": r.sebeb,
+        "esas_id": r.esas_id,
         "user_ad": yaradan.ad if yaradan else None,
         "created_by": r.created_by,
         "created_at": r.created_at.isoformat() if r.created_at else None,
@@ -164,8 +166,32 @@ def tarixce(
         kartlar = tarixce_sorgula(session, region, point_id, ay)
         if novu is not None:
             kartlar = [k for k in kartlar if k["novu"] == novu]
+        mov_esas = set(
+            session.exec(
+                select(M.esas_id).where(M.esas_id.is_not(None))
+            ).all()
+        )
+        resept_esas = set(
+            session.exec(
+                select(Prescription.esas_id).where(Prescription.esas_id.is_not(None))
+            ).all()
+        )
         for k in kartlar:
-            k["duzeldilebilir"] = catma_icazesi_var(user, k["created_by"])
+            artiq_esas = k["id"] in (
+                mov_esas if k["entity"] == "movement" else resept_esas
+            )
+            k["esas_verilib"] = artiq_esas
+            k["eks_edile_biler"] = (
+                k["esas_id"] is None
+                and not artiq_esas
+                and reverse_icazesi_var(
+                    session,
+                    user,
+                    k["created_by"],
+                    k["region_id"],
+                    daxilolma=(k["novu"] == "daxilolma"),
+                )
+            )
         return kartlar[:LIMIT]
 
 
@@ -198,7 +224,11 @@ def tarixce_ixrac(
         satislar = {
             (pid, mid): int(say)
             for pid, mid, say in session.exec(
-                select(M.point_id, M.medicine_id, func.sum(M.say))
+                select(
+                    M.point_id,
+                    M.medicine_id,
+                    func.sum(case((M.esas_id.is_(None), M.say), else_=-M.say)),
+                )
                 .where(
                     M.point_id.in_(noqtelerin_idleri),
                     M.medicine_id.in_(derman_idleri),
@@ -312,7 +342,7 @@ def tarixce_ixrac(
         )
 
 
-# ---------- Düzəliş / silmə (audit ilə) ----------
+# ---------- Əks qeydlər (audit ilə) ----------
 
 
 def audit_yaz(
@@ -350,140 +380,245 @@ def resept_tap(session: Session, pid: int) -> Prescription:
     return resept
 
 
-def icazeni_yoxla(user: User, created_by: int | None):
-    if not catma_icazesi_var(user, created_by):
-        raise HTTPException(
-            status_code=403, detail="Yalnız öz qeydlərini və ya menecer bütün qeydləri dəyişə bilər"
-        )
+def reverse_icazesi_var(
+    session: Session,
+    user: User,
+    created_by: int | None,
+    region_id: int,
+    *,
+    daxilolma: bool,
+) -> bool:
+    """Əks qeyd icazəsi (D5).
+
+    - daxilolmanı yalnız admin əks etdirə bilər;
+    - nümayəndə yalnız öz qeydini öz regionlarında;
+    - menecer yalnız öz işçilərinin (və özünün) qeydlərini öz regionlarında;
+    - admin hər şeyi.
+    """
+    if user.rol == "admin":
+        return True
+    if daxilolma:
+        return False
+    if region_id not in istifadeci_regionlari(session, user):
+        return False
+    if created_by is None:
+        return False
+    if created_by == user.id:
+        return True
+    if user.rol == "manager":
+        sahib = session.get(User, created_by)
+        return bool(sahib and sahib.manager_id == user.id)
+    return False
 
 
-def tarix_qaydasi(t: date) -> date:
-    if t > bu_gun():
-        raise HTTPException(status_code=422, detail="Gələcək tarix yazmaq olmaz")
-    return t
+class EksGiris(BaseModel):
+    sebeb: str = Field(min_length=1, max_length=300)
 
 
-class HereketDuzelis(BaseModel):
-    say: int = Field(gt=0, le=1_000_000)
-    tarix: date
-    sebeb: str | None = Field(default=None, max_length=300)
+def _sebeb_yoxla(sebeb: str) -> str:
+    temiz = sebeb.strip()
+    if not temiz:
+        raise HTTPException(status_code=422, detail="Səbəb məcburidir")
+    return temiz
 
 
-class ReseptDuzelis(BaseModel):
-    say: int = Field(gt=0, le=1_000_000)
-    tarix: date
+def _artiq_eks_var(session: Session, model, esas_id: int) -> bool:
+    return (
+        session.exec(select(model.id).where(model.esas_id == esas_id).limit(1)).first()
+        is not None
+    )
 
 
-@router.patch("/movements/{mid}")
-def hereket_duzelt(
-    mid: int, data: HereketDuzelis, user: User = Depends(OXUYAN)
-):
-    tarix = tarix_qaydasi(data.tarix)
+@router.post("/movements/{mid}/reverse")
+def hereket_eks_et(mid: int, data: EksGiris, user: User = Depends(QEYD_ETMEK)):
+    """İlk stok hərəkətini dəyişmədən əks qeyd yaradır."""
+    sebeb = _sebeb_yoxla(data.sebeb)
     with Session(engine) as session:
         hereket = hereket_tap(session, mid)
-        icazeni_yoxla(user, hereket.created_by)
+        if hereket.esas_id is not None:
+            raise HTTPException(
+                status_code=409, detail="Əks qeydi yenidən əks etdirmək olmaz"
+            )
+        nokte = session.get(Point, hereket.point_id)
+        if not nokte:
+            raise HTTPException(status_code=404, detail="Aptek/depo tapılmadı")
+        yaradan = hereket.created_by or hereket.user_id
+        if not reverse_icazesi_var(
+            session,
+            user,
+            yaradan,
+            nokte.region_id,
+            daxilolma=hereket.novu == "daxilolma",
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Bu qeydi əks etdirmək üçün icazən yoxdur",
+            )
+        if _artiq_eks_var(session, M, hereket.id):
+            raise HTTPException(status_code=409, detail="Bu qeyd artıq əks etdirilib")
+
         evvelki = {
+            "novu": hereket.novu,
             "say": hereket.say,
             "tarix": hereket.tarix.isoformat(),
             "sebeb": hereket.sebeb,
         }
-        hereket.say = data.say
-        hereket.tarix = tarix
-        hereket.sebeb = (data.sebeb or "").strip() or None
-        audit_yaz(
-            session, "movement", hereket.id, "update", user, evvelki, {
-                "say": hereket.say,
-                "tarix": hereket.tarix.isoformat(),
-                "sebeb": hereket.sebeb,
-            }
+        yeni = M(
+            point_id=hereket.point_id,
+            medicine_id=hereket.medicine_id,
+            user_id=user.id,
+            novu=hereket.novu,
+            say=hereket.say,
+            tarix=bu_gun(),
+            sebeb=sebeb,
+            esas_id=hereket.id,
+            created_by=user.id,
         )
-        session.commit()
-        return {"ok": True}
-
-
-@router.delete("/movements/{mid}")
-def hereket_sil(mid: int, user: User = Depends(OXUYAN)):
-    with Session(engine) as session:
-        hereket = hereket_tap(session, mid)
-        icazeni_yoxla(user, hereket.created_by)
+        session.add(yeni)
+        session.flush()
         audit_yaz(
             session,
             "movement",
             hereket.id,
-            "delete",
-            user,
-            {
-                "say": hereket.say,
-                "tarix": hereket.tarix.isoformat(),
-                "sebeb": hereket.sebeb,
-            },
-            None,
-        )
-        session.delete(hereket)
-        session.commit()
-        return {"ok": True}
-
-
-@router.patch("/prescriptions/{pid}")
-def resept_duzelt(
-    pid: int, data: ReseptDuzelis, user: User = Depends(OXUYAN)
-):
-    tarix = tarix_qaydasi(data.tarix)
-    with Session(engine) as session:
-        resept = resept_tap(session, pid)
-        icazeni_yoxla(user, resept.created_by)
-        evvelki = {"say": resept.say, "tarix": resept.tarix.isoformat()}
-        resept.say = data.say
-        resept.tarix = tarix
-        audit_yaz(
-            session,
-            "prescription",
-            resept.id,
-            "update",
+            "reverse",
             user,
             evvelki,
-            {"say": resept.say, "tarix": resept.tarix.isoformat()},
+            {
+                "novu": yeni.novu,
+                "say": yeni.say,
+                "tarix": yeni.tarix.isoformat(),
+                "sebeb": yeni.sebeb,
+                "esas_id": yeni.esas_id,
+                "eks_qeyd_id": yeni.id,
+            },
         )
         session.commit()
-        return {"ok": True}
+        session.refresh(yeni)
+        return {
+            "id": yeni.id,
+            "esas_id": hereket.id,
+            "novu": yeni.novu,
+            "say": -yeni.say,
+            "tarix": yeni.tarix.isoformat(),
+            "sebeb": yeni.sebeb,
+            "qaliq": nokte_qaliqi(session, yeni.point_id, yeni.medicine_id),
+        }
 
 
-@router.delete("/prescriptions/{pid}")
-def resept_sil(pid: int, user: User = Depends(OXUYAN)):
+@router.post("/prescriptions/{pid}/reverse")
+def resept_eks_et(pid: int, data: EksGiris, user: User = Depends(QEYD_ETMEK)):
+    """İlk resept qeydini dəyişmədən əks qeyd yaradır."""
+    sebeb = _sebeb_yoxla(data.sebeb)
     with Session(engine) as session:
         resept = resept_tap(session, pid)
-        icazeni_yoxla(user, resept.created_by)
+        if resept.esas_id is not None:
+            raise HTTPException(
+                status_code=409, detail="Əks qeydi yenidən əks etdirmək olmaz"
+            )
+        nokte = session.get(Point, resept.point_id)
+        if not nokte:
+            raise HTTPException(status_code=404, detail="Aptek/depo tapılmadı")
+        if not reverse_icazesi_var(
+            session,
+            user,
+            resept.created_by,
+            nokte.region_id,
+            daxilolma=False,
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Bu qeydi əks etdirmək üçün icazən yoxdur",
+            )
+        if _artiq_eks_var(session, Prescription, resept.id):
+            raise HTTPException(status_code=409, detail="Bu qeyd artıq əks etdirilib")
+
+        evvelki = {"say": resept.say, "tarix": resept.tarix.isoformat()}
+        yeni = Prescription(
+            point_id=resept.point_id,
+            medicine_id=resept.medicine_id,
+            doctor_id=resept.doctor_id,
+            say=resept.say,
+            tarix=bu_gun(),
+            sebeb=sebeb,
+            esas_id=resept.id,
+            created_by=user.id,
+        )
+        session.add(yeni)
+        session.flush()
         audit_yaz(
             session,
             "prescription",
             resept.id,
-            "delete",
+            "reverse",
             user,
-            {"say": resept.say, "tarix": resept.tarix.isoformat()},
-            None,
+            evvelki,
+            {
+                "say": yeni.say,
+                "tarix": yeni.tarix.isoformat(),
+                "sebeb": yeni.sebeb,
+                "esas_id": resept.id,
+                "eks_qeyd_id": yeni.id,
+            },
         )
-        session.delete(resept)
         session.commit()
-        return {"ok": True}
+        session.refresh(yeni)
+        return {
+            "id": yeni.id,
+            "esas_id": resept.id,
+            "say": -yeni.say,
+            "tarix": yeni.tarix.isoformat(),
+            "sebeb": yeni.sebeb,
+        }
 
 
 @router.get("/history/audit")
 def audit_tarixce(
     entity: str = Query(..., description="movement və ya prescription"),
     entity_id: int = Query(...),
-    user: User = Depends(OXUYAN),
+    user: User = Depends(QEYD_ETMEK),
 ):
     if entity not in ("movement", "prescription"):
-        raise HTTPException(status_code=422, detail="Entity düzgün deyil")
+        raise HTTPException(status_code=422, detail="Qeyd növü düzgün deyil")
     with Session(engine) as session:
+        if entity == "movement":
+            qeyd = session.get(M, entity_id)
+            if not qeyd:
+                raise HTTPException(status_code=404, detail="Qeyd tapılmadı")
+            point_id = qeyd.point_id
+            sahib_id = qeyd.created_by or qeyd.user_id
+        else:
+            qeyd = session.get(Prescription, entity_id)
+            if not qeyd:
+                raise HTTPException(status_code=404, detail="Qeyd tapılmadı")
+            point_id = qeyd.point_id
+            sahib_id = qeyd.created_by
+        nokte = session.get(Point, point_id)
+        if not nokte:
+            raise HTTPException(status_code=404, detail="Qeyd tapılmadı")
+
+        # D6: əvvəlcə region, sonra menecer üçün öz işçiləri yoxlanılır
+        if user.rol != "admin":
+            if nokte.region_id not in istifadeci_regionlari(session, user):
+                raise HTTPException(
+                    status_code=403, detail="Bu region sənə təyin olunmayıb"
+                )
+            if user.rol == "manager":
+                sahib = session.get(User, sahib_id) if sahib_id else None
+                if not sahib or sahib.manager_id != user.id:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Yalnız öz işçilərinin qeydlərinə baxa bilərsən",
+                    )
+
         setirler = session.exec(
             select(RecordAudit, User)
             .outerjoin(User, RecordAudit.user_id == User.id)
             .where(RecordAudit.entity == entity, RecordAudit.entity_id == entity_id)
-            .order_by(RecordAudit.created_at.desc())
+            .order_by(RecordAudit.created_at.desc(), RecordAudit.id.desc())
         ).all()
         return [
             {
+                "id": a.id,
                 "action": a.action,
                 "evvelki": json.loads(a.evvelki) if a.evvelki else None,
                 "sonraki": json.loads(a.sonraki) if a.sonraki else None,

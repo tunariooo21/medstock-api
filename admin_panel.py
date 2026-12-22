@@ -1,5 +1,6 @@
 from sqladmin import Admin, ModelView
 from sqladmin.authentication import AuthenticationBackend
+from sqladmin.i18n import I18nConfig
 from sqlmodel import Session, select
 from starlette.requests import Request
 from wtforms import PasswordField, SelectField
@@ -280,7 +281,7 @@ class MedicinePriceAdmin(IzMixin, ModelView, model=MedicinePrice):
 
 class StockAdmin(ModelView, model=StockMovement):
     name = "Stok hərəkəti"
-    name_plural = "Stok daxilolmaları"
+    name_plural = "Stok hərəkətləri"
     icon = "fa-solid fa-boxes-stacked"
 
     # Admin yalnız daxilolma əlavə edir; satış və geri qaytarma nümayəndədən gəlir
@@ -339,6 +340,13 @@ def admin_qur(app) -> Admin:
         engine,
         authentication_backend=AdminAuth(secret_key=GIZLI_ACAR + "-admin-sessiya"),
         title="MedStock Admin",
+        # D9: admin panel susmaya görə Azərbaycan dilində (brauzer dilindən asılı olmayaraq)
+        i18n_config=I18nConfig(
+            default_locale="az",
+            language_header_name=None,
+            language_cookie_name=None,
+            language_switcher=None,
+        ),
     )
     for gorunus in (
         UserAdmin,

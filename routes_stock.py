@@ -4,7 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func
+from sqlalchemy import and_, case, func, literal, union_all
 from sqlmodel import Session, select
 
 from auth import rol_teleb_et
@@ -46,14 +46,56 @@ def asagi_hedd(session: Session) -> int:
         return STANDART_HEDD
 
 
+def hereket_tesiri():
+    """Hərəkətin qalığa təsiri. Əks qeyd (esas_id doludur) təsiri tərsinə çevirir."""
+    adi = M.esas_id.is_(None)
+    musbet = M.novu.in_(("daxilolma", "geri_qaytarma"))
+    return case(
+        (and_(adi, musbet), M.say),
+        (and_(adi, M.novu == "satis"), -M.say),
+        (and_(~adi, musbet), -M.say),
+        (and_(~adi, M.novu == "satis"), M.say),
+        else_=0,
+    )
+
+
 def qaliq_ifadesi():
-    """Qalıq = daxilolmalar + geri qaytarmalar − satışlar."""
+    """Qalıq = daxilolmalar + geri qaytarmalar − satışlar (əks qeydlərlə birlikdə)."""
+    return func.coalesce(func.sum(hereket_tesiri()), 0)
+
+
+def daxilolma_ifadesi():
     return func.coalesce(
         func.sum(
             case(
-                (M.novu.in_(("daxilolma", "geri_qaytarma")), M.say),
-                (M.novu == "satis", -M.say),
+                (and_(M.novu == "daxilolma", M.esas_id.is_(None)), M.say),
+                (and_(M.novu == "daxilolma", M.esas_id.is_not(None)), -M.say),
                 else_=0,
+            )
+        ),
+        0,
+    )
+
+
+def satis_ifadesi():
+    return func.coalesce(
+        func.sum(
+            case(
+                (and_(M.novu == "satis", M.esas_id.is_(None)), M.say),
+                (and_(M.novu == "satis", M.esas_id.is_not(None)), -M.say),
+                else_=0,
+            )
+        ),
+        0,
+    )
+
+
+def resept_ifadesi():
+    return func.coalesce(
+        func.sum(
+            case(
+                (Prescription.esas_id.is_(None), Prescription.say),
+                else_=-Prescription.say,
             )
         ),
         0,
@@ -84,17 +126,40 @@ def nokte_qaliqi(session: Session, point_id: int, medicine_id: int) -> int:
 def stok(
     region: int = Query(..., description="Region id"),
     month: str | None = Query(default=None, description="YYYY-AA; boşdursa cari ay"),
+    from_: date | None = Query(default=None, alias="from", description="Başlanğıc tarixi (YYYY-AA-GG)"),
+    to: date | None = Query(default=None, alias="to", description="Son tarix (YYYY-AA-GG)"),
     medicine: int | None = Query(
         default=None, description="Dərman id; boşdursa bütün dərmanlar"
     ),
     user: User = Depends(OXUYAN),
 ):
     bugun = bu_gun()
-    ay = ay_oxu(month) if month else bugun.replace(day=1)
-    if ay > bugun.replace(day=1):
-        raise HTTPException(status_code=400, detail="Gələcək ay üçün məlumat yoxdur")
-    bas = ay
-    son = ay_son_gunu(ay)
+    if (from_ is None) != (to is None):
+        raise HTTPException(
+            status_code=422, detail="from və to tarixləri birlikdə verilməlidir"
+        )
+    if from_ is not None and to is not None:
+        if month is not None:
+            raise HTTPException(
+                status_code=422, detail="month ilə from/to birlikdə verilə bilməz"
+            )
+        if from_ > to:
+            raise HTTPException(
+                status_code=422, detail="Başlanğıc tarixi son tarixdən böyük ola bilməz"
+            )
+        if from_ > bugun or to > bugun:
+            raise HTTPException(
+                status_code=422, detail="Gələcək tarix üçün məlumat yoxdur"
+            )
+        bas = from_
+        son = to
+        ay = None
+    else:
+        ay = ay_oxu(month) if month else bugun.replace(day=1)
+        if ay > bugun.replace(day=1):
+            raise HTTPException(status_code=400, detail="Gələcək ay üçün məlumat yoxdur")
+        bas = ay
+        son = ay_son_gunu(ay)
     kesim = min(son, bugun)  # qalıq bu tarixə qədər hesablanır
 
     with Session(engine) as session:
@@ -121,23 +186,38 @@ def stok(
         hereket: dict[tuple[int, int], tuple[int, int, int]] = {}
         resept: dict[tuple[int, int], int] = {}
         if idler and derman_idleri:
-            sorgu = (
+            # Satış və resept aralıq üzrə, qalıq 'to' tarixinə qədər — bir SQL sorğusunda
+            hareket_sorgu = (
                 select(
-                    M.point_id,
-                    M.medicine_id,
-                    qaliq_ifadesi(),
-                    func.coalesce(
-                        func.sum(case((M.novu == "daxilolma", M.say), else_=0)), 0
-                    ),
+                    M.point_id.label("point_id"),
+                    M.medicine_id.label("medicine_id"),
+                    qaliq_ifadesi().label("qaliq"),
+                    daxilolma_ifadesi().label("daxilolma"),
                     func.coalesce(
                         func.sum(
                             case(
-                                (and_(M.novu == "satis", M.tarix >= bas), M.say),
+                                (
+                                    and_(
+                                        M.novu == "satis",
+                                        M.esas_id.is_(None),
+                                        M.tarix >= bas,
+                                    ),
+                                    M.say,
+                                ),
+                                (
+                                    and_(
+                                        M.novu == "satis",
+                                        M.esas_id.is_not(None),
+                                        M.tarix >= bas,
+                                    ),
+                                    -M.say,
+                                ),
                                 else_=0,
                             )
                         ),
                         0,
-                    ),
+                    ).label("satis"),
+                    literal(0).label("resept"),
                 )
                 .where(
                     M.point_id.in_(idler),
@@ -146,26 +226,39 @@ def stok(
                 )
                 .group_by(M.point_id, M.medicine_id)
             )
-            for pid, mid, q, d, s in session.exec(sorgu).all():
-                hereket[(pid, mid)] = (int(q), int(d), int(s))
-
-            resept = {
-                (pid, mid): int(say)
-                for pid, mid, say in session.exec(
-                    select(
-                        Prescription.point_id,
-                        Prescription.medicine_id,
-                        func.sum(Prescription.say),
-                    )
-                    .where(
-                        Prescription.point_id.in_(idler),
-                        Prescription.medicine_id.in_(derman_idleri),
-                        Prescription.tarix >= bas,
-                        Prescription.tarix <= kesim,
-                    )
-                    .group_by(Prescription.point_id, Prescription.medicine_id)
-                ).all()
-            }
+            resept_sorgu = (
+                select(
+                    Prescription.point_id.label("point_id"),
+                    Prescription.medicine_id.label("medicine_id"),
+                    literal(0).label("qaliq"),
+                    literal(0).label("daxilolma"),
+                    literal(0).label("satis"),
+                    resept_ifadesi().label("resept"),
+                )
+                .where(
+                    Prescription.point_id.in_(idler),
+                    Prescription.medicine_id.in_(derman_idleri),
+                    Prescription.tarix >= bas,
+                    Prescription.tarix <= kesim,
+                )
+                .group_by(Prescription.point_id, Prescription.medicine_id)
+            )
+            birlesme = union_all(hareket_sorgu, resept_sorgu).subquery()
+            sorgu = (
+                select(
+                    birlesme.c.point_id,
+                    birlesme.c.medicine_id,
+                    func.sum(birlesme.c.qaliq),
+                    func.sum(birlesme.c.daxilolma),
+                    func.sum(birlesme.c.satis),
+                    func.sum(birlesme.c.resept),
+                )
+                .group_by(birlesme.c.point_id, birlesme.c.medicine_id)
+            )
+            for pid, mid, q, d, s, r in session.exec(sorgu).all():
+                hereket[(pid, mid)] = (int(q or 0), int(d or 0), int(s or 0))
+                if r:
+                    resept[(pid, mid)] = int(r)
 
         cemiler = {mid: [0, 0, 0] for mid in derman_idleri}
         kartlar = []
@@ -201,9 +294,11 @@ def stok(
 
         return {
             "region_id": region,
-            "ay": ay.strftime("%Y-%m"),
+            "ay": ay.strftime("%Y-%m") if ay else None,
+            "from": bas.isoformat(),
+            "to": son.isoformat(),
             "kesim": kesim.isoformat(),
-            "cari_ay": kesim < son,
+            "cari_ay": ay is not None and kesim < son,
             "asagi_hedd": hedd,
             "cemi": [
                 {

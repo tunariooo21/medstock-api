@@ -2,7 +2,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from auth import rol_teleb_et
@@ -224,12 +224,17 @@ def geri_qaytarmalar(
             .order_by(StockMovement.tarix.desc(), StockMovement.id.desc())
         ).all()
 
+        # Əks qeyd (esas_id dolu) geri qaytarmanı mənfi təsir edir (D5)
+        tesir = case(
+            (StockMovement.esas_id.is_(None), StockMovement.say),
+            else_=-StockMovement.say,
+        )
         cemi = session.exec(
-            select(func.coalesce(func.sum(StockMovement.say), 0)).where(*sert)
+            select(func.coalesce(func.sum(tesir), 0)).where(*sert)
         ).one()
 
         derman_cemleri = session.exec(
-            select(Medicine.id, Medicine.ad, func.sum(StockMovement.say))
+            select(Medicine.id, Medicine.ad, func.sum(tesir))
             .select_from(StockMovement)
             .join(Medicine, StockMovement.medicine_id == Medicine.id)
             .where(*sert)
@@ -253,6 +258,7 @@ def geri_qaytarmalar(
                     "point_novu": p.novu,
                     "say": m.say,
                     "sebeb": m.sebeb,
+                    "esas_id": m.esas_id,
                     "isci_ad": u.ad,
                 }
                 for m, d, p, u in setirler
