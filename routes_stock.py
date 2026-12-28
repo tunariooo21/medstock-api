@@ -1,5 +1,4 @@
-import calendar
-from datetime import date, datetime
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -20,7 +19,8 @@ from models import (
     User,
 )
 from routes_reference import istifadeci_regionlari
-from routes_reports import BAKI, ay_oxu
+from routes_reports import ay_oxu
+from sales import ay_araligi, ay_son_gunu, bu_gun, satis_ifadesi
 
 router = APIRouter()
 OXUYAN = rol_teleb_et("representative", "manager")
@@ -28,14 +28,6 @@ OXUYAN = rol_teleb_et("representative", "manager")
 ASAGI_HEDD_ACARI = "asagi_qaliq_hedd"
 STANDART_HEDD = 20
 M = StockMovement
-
-
-def bu_gun() -> date:
-    return datetime.now(BAKI).date()
-
-
-def ay_son_gunu(ay: date) -> date:
-    return date(ay.year, ay.month, calendar.monthrange(ay.year, ay.month)[1])
 
 
 def asagi_hedd(session: Session) -> int:
@@ -70,19 +62,6 @@ def daxilolma_ifadesi():
             case(
                 (and_(M.novu == "daxilolma", M.esas_id.is_(None)), M.say),
                 (and_(M.novu == "daxilolma", M.esas_id.is_not(None)), -M.say),
-                else_=0,
-            )
-        ),
-        0,
-    )
-
-
-def satis_ifadesi():
-    return func.coalesce(
-        func.sum(
-            case(
-                (and_(M.novu == "satis", M.esas_id.is_(None)), M.say),
-                (and_(M.novu == "satis", M.esas_id.is_not(None)), -M.say),
                 else_=0,
             )
         ),
@@ -193,30 +172,8 @@ def stok(
                     M.medicine_id.label("medicine_id"),
                     qaliq_ifadesi().label("qaliq"),
                     daxilolma_ifadesi().label("daxilolma"),
-                    func.coalesce(
-                        func.sum(
-                            case(
-                                (
-                                    and_(
-                                        M.novu == "satis",
-                                        M.esas_id.is_(None),
-                                        M.tarix >= bas,
-                                    ),
-                                    M.say,
-                                ),
-                                (
-                                    and_(
-                                        M.novu == "satis",
-                                        M.esas_id.is_not(None),
-                                        M.tarix >= bas,
-                                    ),
-                                    -M.say,
-                                ),
-                                else_=0,
-                            )
-                        ),
-                        0,
-                    ).label("satis"),
+                    # N5: Excel və qrafiklərlə eyni net satış ifadəsi (sales.satis_ifadesi)
+                    satis_ifadesi(bas, kesim).label("satis"),
                     literal(0).label("resept"),
                 )
                 .where(

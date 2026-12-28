@@ -1,7 +1,6 @@
-import calendar
 import io
 import json
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,7 +9,6 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from auth import rol_teleb_et
@@ -26,8 +24,9 @@ from models import (
     User,
 )
 from routes_reference import istifadeci_regionlari
-from routes_reports import BAKI, ay_oxu
+from routes_reports import ay_oxu
 from routes_stock import nokte_qaliqi
+from sales import ay_araligi, ay_son_gunu, bu_gun, satis_cemleri
 
 router = APIRouter()
 OXUYAN = rol_teleb_et("representative", "manager")
@@ -42,14 +41,6 @@ NOVLAR = {
     "daxilolma": "Daxilolma",
     "resept": "Resept",
 }
-
-
-def bu_gun() -> date:
-    return datetime.now(BAKI).date()
-
-
-def ay_son_gunu(ay: date) -> date:
-    return date(ay.year, ay.month, calendar.monthrange(ay.year, ay.month)[1])
 
 
 def region_yoxla(session: Session, region: int, user: User) -> str:
@@ -206,7 +197,7 @@ def tarixce_ixrac(
     if ay and ay > bugun.replace(day=1):
         raise HTTPException(status_code=400, detail="Gələcək ay üçün məlumat yoxdur")
     bas = ay or date(2000, 1, 1)
-    son = min(ay_son_gunu(ay), bugun) if ay else bugun
+    son = ay_araligi(ay, bugun)[1] if ay else bugun
     with Session(engine) as session:
         region_ad = region_yoxla(session, region, user)
         noqteler = session.exec(
@@ -219,27 +210,17 @@ def tarixce_ixrac(
             .where(Medicine.active == True)  # noqa: E712
             .order_by(Medicine.id)
         ).all()
-        noqtelerin_idleri = [p.id for p in noqteler]
+        # N5: satışlar bütün region üzrə, bütün istifadəçilərin hərəkətlərindən,
+        # /stock "satilib" və /reports/summary ilə eyni qaydada hesablanır.
+        satislar = satis_cemleri(
+            session,
+            bas=bas,
+            son=son,
+            point_idleri=[p.id for p in noqteler],
+            medicine_idleri=[d.id for d in dermanlar],
+            sutunlar=(M.point_id, M.medicine_id),
+        )
         derman_idleri = [d.id for d in dermanlar]
-        satislar = {
-            (pid, mid): int(say)
-            for pid, mid, say in session.exec(
-                select(
-                    M.point_id,
-                    M.medicine_id,
-                    func.sum(case((M.esas_id.is_(None), M.say), else_=-M.say)),
-                )
-                .where(
-                    M.point_id.in_(noqtelerin_idleri),
-                    M.medicine_id.in_(derman_idleri),
-                    M.user_id == user.id,
-                    M.novu == "satis",
-                    M.tarix >= bas,
-                    M.tarix <= son,
-                )
-                .group_by(M.point_id, M.medicine_id)
-            ).all()
-        }
         qiymetler = {}
         for qiymet in session.exec(
             select(MedicinePrice)
@@ -260,7 +241,9 @@ def tarixce_ixrac(
         qiymet_sutunu = say_sutunu + 1
         cem_sutunu = say_sutunu + 2
         son_sutun = get_column_letter(cem_sutunu)
-        varag.append([region_ad, f"Nümayəndə adı: {user.ad}"])
+        varag.append(
+            [region_ad, f"Dövr: {ay.strftime('%Y-%m') if ay else 'bütün tarix'}"]
+        )
         basliq_sonu = len(noqteler) + 1 if noqteler else cem_sutunu
         if basliq_sonu > 2:
             varag.merge_cells(start_row=1, start_column=2, end_row=1, end_column=basliq_sonu)

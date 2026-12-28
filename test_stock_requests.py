@@ -19,7 +19,7 @@ from sqlalchemy import func
 from admin_panel import admin_qur
 from auth import router as auth_router, token_yarat
 from database import engine
-from models import Clinic, Doctor, Medicine, MedicinePrice, MonthlyReport, MonthlyReportRow, Notification, Point, Region, StockMovement, User, UserRegion
+from models import Clinic, Doctor, Medicine, MedicinePrice, MonthlyReport, MonthlyReportRow, Notification, Point, Prescription, Region, StockMovement, User, UserRegion
 from routes_stock import bu_gun, nokte_qaliqi, router as stock_router
 from routes_stock_requests import router
 from routes_history import router as history_router
@@ -160,9 +160,55 @@ class StockRequestTests(unittest.TestCase):
         report = self.call("GET", "/reports/monthly").json()
         rejected = self.call("PUT", f"/reports/monthly/{report['id']}", body={"setirler": [{"doctor_id": doctors[0], "medicine_id": medicines[0], "say": 7}]})
         self.assertEqual(rejected.status_code, 422)
+        # N3: deaktiv edilmiş dərman və aptek də tətbiqin siyahılarında dərhal yox olur
+        changed = self.client.post(f"/admin/medicine/edit/{medicines[1]}", data={"ad": "Acceptance medicine 1", "save": "Save"}, follow_redirects=False)
+        self.assertEqual(changed.status_code, 302, changed.text[:500])
+        self.assertNotIn(medicines[1], {r["id"] for r in self.call("GET", "/medicines").json()})
+        self.assertNotIn(medicines[1], {r["medicine_id"] for r in self.call("GET", f"/stock?region={regions[0]}").json()["cemi"]})
+        changed = self.client.post(f"/admin/point/edit/{points[1]}", data={"ad": "Acceptance point 1", "region": str(regions[0]), "novu": "aptek", "save": "Save"}, follow_redirects=False)
+        self.assertEqual(changed.status_code, 302, changed.text[:500])
+        self.assertNotIn(points[1], {r["id"] for r in self.call("GET", f"/stock?region={regions[0]}").json()["noqteler"]})
+        # Yeni əlavə edilən həkim dərhal siyahıdadır
+        added = create(Doctor, "doctor", "Acceptance doctor added", clinic=str(clinics[0]))
+        self.assertIn(added, {r["id"] for r in self.call("GET", f"/doctors?region={regions[0]}").json()})
+
+    def test_n3_deactivated_doctor_stays_in_old_report(self):
+        self.acceptance_fixture()
+        report = self.call("GET", "/reports/monthly").json()
+        rid = report["id"]
+        first = {"setirler": [{"doctor_id": 1, "medicine_id": 1, "say": 7}, {"doctor_id": 2, "medicine_id": 2, "say": 4}]}
+        self.assertEqual(self.call("PUT", f"/reports/monthly/{rid}", body=first).status_code, 200)
+        login = self.client.post("/admin/login", data={"username": "admin", "password": "IsolatedAcceptance2026"}, follow_redirects=False)
+        self.assertEqual(login.status_code, 302)
+        changed = self.client.post("/admin/doctor/edit/1", data={"ad": "Doctor 1", "clinic": "1", "save": "Save"}, follow_redirects=False)
+        self.assertEqual(changed.status_code, 302, changed.text[:500])
+        # Yeni hesabat siyahısında deaktiv həkim yoxdur
+        self.assertNotIn(1, {d["id"] for d in self.call("GET", "/doctors?region=1").json()})
+        self.assertIn(2, {d["id"] for d in self.call("GET", "/doctors?region=1").json()})
+        # Köhnə hesabat sətirləri oxunur
+        self.assertEqual(self.call("GET", "/reports/monthly").json()["setirler"], first["setirler"])
+        # Aktiv həkimlərlə yenidən saxlamaq deaktiv həkimin köhnə sətirini silmir
+        saved = self.call("PUT", f"/reports/monthly/{rid}", body={"setirler": [{"doctor_id": 2, "medicine_id": 2, "say": 5}]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        rows = [{"doctor_id": 1, "medicine_id": 1, "say": 7}, {"doctor_id": 2, "medicine_id": 2, "say": 5}]
+        self.assertEqual(self.call("GET", "/reports/monthly").json()["setirler"], rows)
+        # Deaktiv həkimi yeni sətirdə göndərmək olmaz (köhnə sətirlər dəyişmir)
+        rejected = self.call("PUT", f"/reports/monthly/{rid}", body={"setirler": [{"doctor_id": 1, "medicine_id": 2, "say": 1}]})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(self.call("GET", "/reports/monthly").json()["setirler"], rows)
+        # Göndərdikdən sonra menecer köhnə hesabatda deaktiv həkimin adını görür
+        self.assertEqual(self.call("POST", f"/reports/monthly/{rid}/submit").status_code, 200)
+        detail = self.call("GET", f"/manager/reports/{rid}", 1).json()
+        self.assertEqual(detail["cemi"], 12)
+        self.assertEqual({h["id"]: (h["ad"], h["cemi"]) for h in detail["hekimler"]}, {1: ("Doctor 1", 7), 2: ("Doctor 2", 5)})
+        self.assertEqual(self.call("GET", "/reports/monthly").json()["setirler"], rows)
 
     def test_acceptance_monthly_submit_totals_and_locked_edit(self):
         self.acceptance_fixture()
+        with Session(engine) as s:
+            for mid, quantity in ((1, 7), (2, 4)):
+                s.add(StockMovement(point_id=1, medicine_id=mid, user_id=3, novu="satis", say=quantity, tarix=bu_gun()))
+            s.commit()
         report = self.call("GET", "/reports/monthly").json()
         rid = report["id"]
         body = {"setirler": [{"doctor_id": 1, "medicine_id": 1, "say": 7}, {"doctor_id": 2, "medicine_id": 2, "say": 4}]}
@@ -182,7 +228,7 @@ class StockRequestTests(unittest.TestCase):
             summary = self.call("GET", "/reports/summary?region=1", uid).json()
             self.assertEqual(summary["cemi"], 11)
             self.assertEqual({d["id"]: d["cemi"] for d in summary["dermanlar"]}, {1: 7, 2: 4})
-            self.assertEqual(sum(d["cemi"] for d in summary["hekimler"]), 11)
+            self.assertEqual(summary["hekimler"], [])
             self.assertEqual(summary["son_6_ay"][-1]["cemi"], 11)
         self.assertEqual(self.call("POST", f"/manager/reports/{rid}/approve", 1).status_code, 200)
         self.assertEqual(self.call("GET", "/reports/monthly").json()["status"], "tesdiqlendi")
@@ -200,12 +246,16 @@ class StockRequestTests(unittest.TestCase):
         returned = self.call("GET", "/reports/monthly").json()
         self.assertTrue(returned["redakte_oluna_biler"])
         self.assertEqual(returned["menecer_serhi"], "Please verify quantity")
-        self.assertEqual(self.call("GET", "/reports/summary", 1).json()["cemi"], 0)
+        listed = self.call("GET", "/manager/reports", 1).json()["iscilar"][0]
+        self.assertEqual((listed["status"], listed["cemi"]), ("geri_qaytarildi", 7))
         body["setirler"][0]["say"] = 9
         self.assertEqual(self.call("PUT", f"/reports/monthly/{rid}", body=body).status_code, 200)
         self.assertEqual(self.call("POST", f"/reports/monthly/{rid}/submit").status_code, 200)
-        self.assertEqual(self.call("GET", "/reports/summary", 1).json()["cemi"], 9)
+        listed = self.call("GET", "/manager/reports", 1).json()["iscilar"][0]
+        self.assertEqual((listed["status"], listed["cemi"]), ("gonderildi", 9))
+        self.assertEqual(self.call("GET", f"/manager/reports/{rid}", 1).json()["cemi"], 9)
         self.assertEqual(self.call("POST", f"/manager/reports/{rid}/approve", 1).status_code, 200)
+        self.assertEqual(self.call("GET", "/manager/reports", 1).json()["iscilar"][0]["status"], "tesdiqlendi")
         self.assertEqual(self.call("POST", f"/manager/reports/{rid}/return", 1, {"serh": "Again"}).status_code, 409)
 
     def test_acceptance_other_manager_cannot_read_or_decide(self):
@@ -247,26 +297,122 @@ class StockRequestTests(unittest.TestCase):
             self.assertEqual(self.call("POST", "/movements", body={**body, "say": quantity}).status_code, 422)
         self.assertEqual(self.call("POST", "/movements", body={**body, "point_id": 4}).status_code, 403)
 
-    def test_acceptance_summary_matches_database_by_month_and_owner(self):
+    def test_n5_summary_stock_and_excel_share_one_source(self):
+        from openpyxl import load_workbook
+
         self.acceptance_fixture()
+        today = bu_gun()
         current = bu_ay()
+        previous = ay_cix(current, 1)
+        two_ago = ay_cix(current, 2)
+        prior = current - timedelta(days=1)
         with Session(engine) as s:
-            for uid, doctor, month, status, quantity in ((3, 1, current, "gonderildi", 7), (3, 2, ay_cix(current, 1), "tesdiqlendi", 4), (3, 1, ay_cix(current, 5), "tesdiqlendi", 2), (3, 1, ay_cix(current, 6), "tesdiqlendi", 50), (4, 3, current, "gonderildi", 99), (5, 2, current, "qaralama", 100)):
-                report = MonthlyReport(user_id=uid, ay=month, status=status)
-                s.add(report)
-                s.flush()
-                s.add(MonthlyReportRow(report_id=report.id, doctor_id=doctor, medicine_id=1, say=quantity))
+            s.add(MedicinePrice(medicine_id=1, qiymet=Decimal("1.25"), baslama_tarixi=prior))
+            s.add(MedicinePrice(medicine_id=2, qiymet=Decimal("3.40"), baslama_tarixi=prior))
+            original = StockMovement(point_id=1, medicine_id=2, user_id=3, novu="satis", say=4, tarix=today)
+            s.add(original)
+            s.flush()
+            for pid, mid, quantity, uid, kind, day, esas in [
+                (1, 1, 10, 3, "satis", today, None),
+                (2, 1, 5, 4, "satis", today, None),  # başqa işçinin satışı da region cəminə daxildir
+                (3, 2, 7, 5, "satis", today, None),
+                (1, 2, 4, 1, "satis", today, original.id),  # əks qeyd: 4 − 4 = 0
+                (5, 1, 99, 3, "satis", today, None),  # deaktiv aptek
+                (4, 1, 50, 3, "satis", today, None),  # başqa region
+                (1, 3, 30, 3, "satis", today, None),  # deaktiv dərman
+                (1, 1, 8, 3, "satis", previous + timedelta(days=14), None),
+                (2, 2, 3, 4, "satis", previous + timedelta(days=14), None),
+                (1, 2, 6, 3, "satis", two_ago + timedelta(days=14), None),
+            ]:
+                s.add(StockMovement(point_id=pid, medicine_id=mid, user_id=uid, novu=kind, say=quantity, tarix=day, esas_id=esas))
             s.commit()
-            expected = s.exec(select(func.sum(MonthlyReportRow.say)).join(MonthlyReport, MonthlyReportRow.report_id == MonthlyReport.id).where(MonthlyReport.user_id == 3, MonthlyReport.ay == current)).one()
+
+        ay = current.strftime("%Y-%m")
+        evvel = previous.strftime("%Y-%m")
+        # 1) /reports/summary: bütün rəqəmlər satış mənbəyindən
         for uid in (1, 3):
-            summary = self.call("GET", "/reports/summary?region=1", uid).json()
-            self.assertEqual(summary["cemi"], expected)
-            self.assertEqual(summary["evvelki_cemi"], 4)
-            self.assertEqual([r["cemi"] for r in summary["son_6_ay"]], [2, 0, 0, 0, 4, 7])
-        manager = self.call("GET", "/reports/summary", 1).json()
-        self.assertEqual(manager["iscilar"], [{"id": 3, "ad": "Rep One", "cemi": 7}])
-        self.assertEqual(manager["regionlar"], [{"id": 1, "ad": "Region One", "cemi": 7}])
-        self.assertEqual(self.call("GET", "/reports/summary?region=2", 1).status_code, 403)
+            summary = self.call("GET", f"/reports/summary?region=1&month={ay}", uid).json()
+            self.assertEqual(summary["cemi"], 22)
+            self.assertEqual({d["id"]: d["cemi"] for d in summary["dermanlar"]}, {1: 15, 2: 7})
+            self.assertEqual({d["id"]: d["evvelki_ay"] for d in summary["dermanlar"]}, {1: 8, 2: 3})
+            self.assertEqual(summary["evvelki_cemi"], 11)
+            self.assertEqual(summary["son_6_ay"][-1], {"ay": ay, "cemi": 22})
+            self.assertEqual(summary["son_6_ay"][-2], {"ay": evvel, "cemi": 11})
+            self.assertEqual(summary["son_6_ay"][-3], {"ay": two_ago.strftime("%Y-%m"), "cemi": 6})
+            self.assertEqual(summary["cemi"], sum(d["cemi"] for d in summary["dermanlar"]))
+        manager = self.call("GET", f"/reports/summary?region=1&month={ay}", 1).json()
+        self.assertEqual(manager["cemi"], 22)
+        self.assertEqual(manager["iscilar"], [
+            {"id": 3, "ad": "Rep One", "cemi": 10},
+            {"id": 5, "ad": "Lone Rep", "cemi": 7},
+            {"id": 4, "ad": "Rep Two", "cemi": 5},
+        ])
+        self.assertEqual(manager["regionlar"], [{"id": 1, "ad": "Region One", "cemi": 22}])
+        self.assertEqual(sum(i["cemi"] for i in manager["iscilar"]), manager["cemi"])
+        self.assertEqual(self.call("GET", f"/reports/summary?region=2&month={ay}", 1).status_code, 403)
+        self.assertEqual(self.call("GET", f"/reports/summary?region=2&month={ay}", 2).json()["cemi"], 50)
+        # Region seçilmədikdə icazəli bütün regionların cəmi
+        self.assertEqual(self.call("GET", f"/reports/summary?month={ay}", 2).json()["cemi"], 50)
+
+        # 2) /stock kartları: "satilib" cəmləri eyni rəqəmləri verir
+        stock = self.call("GET", f"/stock?region=1&month={ay}", 3).json()
+        self.assertEqual({d["medicine_id"]: d["satilib"] for d in stock["cemi"]}, {1: 15, 2: 7})
+        self.assertEqual(sum(d["satilib"] for d in stock["cemi"]), 22)
+        cards: dict[int, int] = {}
+        for p in stock["noqteler"]:
+            for d in p["dermanlar"]:
+                cards[d["medicine_id"]] = cards.get(d["medicine_id"], 0) + d["satilib"]
+        self.assertEqual(cards, {1: 15, 2: 7})
+
+        # 3) Excel ixracı: eyni ay/region → eyni "Say" və "Cəmi mal"
+        exported = self.call("GET", f"/history/export?region=1&month={ay}", 3)
+        self.assertEqual(exported.status_code, 200)
+        sheet = load_workbook(io.BytesIO(exported.content)).active
+        self.assertEqual([c.value for c in sheet[2]][:4], ["Dərman adı", "Pharmacy One", "Pharmacy Two", "Depot"])
+        self.assertEqual(sheet["B1"].value, f"Dövr: {ay}")
+        self.assertEqual([sheet[f"{c}3"].value for c in "BCD"], [10, 5, None])
+        self.assertEqual([sheet[f"{c}4"].value for c in "BCD"], [None, None, 7])
+        rows = {sheet.cell(r, 1).value: sheet.cell(r, 5).value for r in range(3, 5)}
+        self.assertEqual(rows, {"Low Medicine": 15, "Normal Medicine": 7})
+        self.assertEqual((sheet["A5"].value, sheet["E5"].value), ("Cəmi mal", 22))
+
+        # Keçən ay üçün də hər üç mənbə eynidir
+        summary_prev = self.call("GET", f"/reports/summary?region=1&month={evvel}", 3).json()
+        stock_prev = self.call("GET", f"/stock?region=1&month={evvel}", 3).json()
+        sheet_prev = load_workbook(io.BytesIO(self.call("GET", f"/history/export?region=1&month={evvel}", 3).content)).active
+        self.assertEqual(summary_prev["cemi"], 11)
+        self.assertEqual(sum(d["satilib"] for d in stock_prev["cemi"]), 11)
+        self.assertEqual(sheet_prev["E5"].value, 11)
+        self.assertEqual({d["id"]: d["cemi"] for d in summary_prev["dermanlar"]}, {1: 8, 2: 3})
+        self.assertEqual({d["medicine_id"]: d["satilib"] for d in stock_prev["cemi"]}, {1: 8, 2: 3})
+
+    def test_summary_doctors_are_net_prescriptions(self):
+        self.acceptance_fixture()
+        today = bu_gun()
+        with Session(engine) as s:
+            original = Prescription(point_id=1, medicine_id=1, doctor_id=1, say=5, tarix=today, created_by=3)
+            s.add(original)
+            s.flush()
+            for pid, mid, did, quantity, day, esas, creator in [
+                (1, 1, 1, 5, today, original.id, 1),  # əks qeyd: 5 − 5 = 0
+                (2, 1, 2, 3, today, None, 3),
+                (1, 2, 1, 2, today, None, 3),
+                (5, 1, 1, 9, today, None, 3),  # deaktiv aptek
+                (4, 1, 2, 9, today, None, 3),  # başqa region
+                (1, 3, 1, 9, today, None, 3),  # deaktiv dərman
+            ]:
+                s.add(Prescription(point_id=pid, medicine_id=mid, doctor_id=did, say=quantity, tarix=day, esas_id=esas, created_by=creator))
+            s.commit()
+        # Həkim 2 deaktiv edilir: köhnə reseptlər qrafikdə adı ilə qalır
+        self.client.post("/admin/login", data={"username": "admin", "password": "IsolatedAcceptance2026"}, follow_redirects=False)
+        changed = self.client.post("/admin/doctor/edit/2", data={"ad": "Doctor 2", "clinic": "2", "save": "Save"}, follow_redirects=False)
+        self.assertEqual(changed.status_code, 302, changed.text[:500])
+        summary = self.call("GET", "/reports/summary?region=1", 3).json()
+        self.assertEqual(summary["cemi"], 0)  # satış yoxdur
+        self.assertEqual(summary["hekimler"], [
+            {"id": 2, "ad": "Doctor 2", "cemi": 3, "dermanlar": [{"medicine_id": 1, "say": 3}]},
+            {"id": 1, "ad": "Doctor 1", "cemi": 2, "dermanlar": [{"medicine_id": 2, "say": 2}]},
+        ])
 
     def test_draft_saved_private_and_reload(self):
         rid = self.create()
@@ -395,7 +541,7 @@ class StockRequestTests(unittest.TestCase):
         self.assertEqual(self.call("POST", f"/notifications/{nid}/read", 1).status_code, 404)
         self.assertEqual(self.call("GET", f"/stock-requests/{rid}", 2).status_code, 200)
 
-    def test_sales_excel_has_all_region_points_and_only_own_sales(self):
+    def test_sales_excel_has_all_region_points_and_all_users(self):
         from openpyxl import load_workbook
 
         today = bu_gun()
@@ -418,13 +564,14 @@ class StockRequestTests(unittest.TestCase):
         sheet = book.active
         self.assertEqual(sheet.title, "Satış")
         self.assertEqual(sheet["A1"].value, "Region One")
-        self.assertEqual(sheet["B1"].value, "Nümayəndə adı: Rep One")
+        self.assertEqual(sheet["B1"].value, f"Dövr: {today:%Y-%m}")
         self.assertEqual([c.value for c in sheet[2]],
                          ["Dərman adı", "Pharmacy One", "Pharmacy Two", "Depot", "Say", "Qiymət", "Cəm"])
-        self.assertEqual([c.value for c in sheet[3]], ["Low Medicine", 3, 4, 2, 9, 1.25, 11.25])
+        # N5: region üzrə bütün istifadəçilərin satışı bir yerdə (3 + 99 = 102)
+        self.assertEqual([c.value for c in sheet[3]], ["Low Medicine", 102, 4, 2, 108, 1.25, 135])
         self.assertEqual([c.value for c in sheet[4]], ["Normal Medicine", 2, None, None, 2, 3.4, 6.8])
-        self.assertEqual((sheet["A5"].value, sheet["E5"].value), ("Cəmi mal", 11))
-        self.assertEqual((sheet["A6"].value, sheet["G6"].value), ("Cəmi pul", 18.05))
+        self.assertEqual((sheet["A5"].value, sheet["E5"].value), ("Cəmi mal", 110))
+        self.assertEqual((sheet["A6"].value, sheet["G6"].value), ("Cəmi pul", 141.8))
         self.assertEqual((sheet.max_column, sheet.max_row), (7, 6))
         self.assertEqual(sheet.freeze_panes, "B3")
         self.assertEqual(sheet.auto_filter.ref, "A2:G4")
@@ -480,7 +627,7 @@ class StockRequestTests(unittest.TestCase):
         for address in ("A1", "B2", "A3"):
             self.assertEqual(sheet[address].value, text)
             self.assertEqual(sheet[address].data_type, "s")
-        self.assertEqual(sheet["B1"].value, "Nümayəndə adı: " + text)
+        self.assertEqual(sheet["B1"].value, "Dövr: bütün tarix")
         book.close()
 
     def test_sales_excel_missing_price_does_not_understate_total(self):
