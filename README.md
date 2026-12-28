@@ -5,6 +5,14 @@ sistemin **FastAPI** serveri. Baza: Supabase (PostgreSQL). Admin panel: SQLAdmin
 
 Canlı API: https://medstock-api-crkz.onrender.com
 
+## Versiya və uyğunluq
+
+- Cari buraxılış: **API v1.1.0** (git tag `v1.1.0`)
+- Uyğun tətbiq: **Flutter tətbiqi v1.1.0** (git tag `v1.1.0`) — <https://github.com/tunariooo21/medstock-app>
+- **Tətbiq v1.1.0 ↔ API v1.1.0** birlikdə işləyir. Köhnə tətbiq v1.0.0 bu API ilə əsas funksiyalar üzrə işləyir, lakin N3–N5 dəyişikliklərinin tam görünüşü (deaktiv həkim/dərman/aptek dəyişikliklərinin dərhal əks olunması, oflayn zolaq, vahid satış cəmləri) üçün tətbiqi də v1.1.0-a yeniləyin.
+- Layihənin ümumi təsviri və hər iki repo linki: <https://github.com/tunariooo21/medstock> (orada yalnız README qalıb; kod bu repoda və `medstock-app`-dədir).
+- Canlı tətbiq: <https://tunariooo21.github.io/medstock-app/> · APK: <https://github.com/tunariooo21/medstock-app/releases/latest/download/MedStock.apk>
+
 ## Tələblər
 
 - Python 3.13 (venv ilə sınaqdan keçib: 3.13.14)
@@ -78,13 +86,17 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
   əks halda `503 {"status":"xeta",...}`
 - Bütün API xətaları (`detail`) və validasiya (422) mesajları Azərbaycan dilindədir.
 
-### Supabase-in oyanıq qalması (D1)
+### Supabase-in oyanıq qalması (D1) və avtomatik yoxlamalar
 
 Supabase pulsuz layihəsi hərəkətsizlikdən sonra fasiləyə düşür. `.github/workflows/health.yml`
 hər gün saat 05:17 UTC-də (Bakı vaxtı 09:17) `GET /health` endpoint-inə zəng edir.
 Workflow yalnız default branch-də işləyir; GitHub → Actions → "Gündəlik /health yoxlaması"
 bölməsindən `Run workflow` ilə əl ilə də yoxlamaq olar. Alternativ olaraq hər hansı pulsuz
 cron xidməti (məs. cron-job.org) eyni ünvana gündəlik GET sorğusu göndərə bilər.
+
+`.github/workflows/tests.yml` hər `push` və `pull_request`-də bütün backend testlərini
+(`test_fixes.py`, `test_stock_requests.py`, `test_n1_n2.py`, `test_auth.py`) Python 3.13
+və SQLite ilə avtomatik işə salır. Testlər real bazaya toxunmur.
 
 ## Şifrə qaydası (D3, D4)
 
@@ -110,6 +122,21 @@ cron xidməti (məs. cron-job.org) eyni ünvana gündəlik GET sorğusu göndər
   dəyişəndə və ya istifadəçi deaktiv ediləndə `token_versiya` 1 artır; köhnə tokenlər
   dərhal etibarsız olur (`GET /me` → `401 "Token etibarsızdır, yenidən daxil olun"`).
   Şifrəni dəyişmədən adi redaktə və ya yenidən aktivləşdirmə versiyanı artırmır.
+
+## N3–N5 dəyişiklikləri (v1.1.0)
+
+- **N3 — admin dəyişiklikləri dərhal əks olunur:** `GET /doctors`, `/medicines`, `/stock`
+  yalnız aktiv həkim/dərman/aptek/region qaytarır. Deaktiv həkim yeni hesabata əlavə
+  edilə bilməz (`422`), amma köhnə göndərilmiş hesabatlarda adı və sayları qalır.
+  `/reports/summary`-də `hekimler` net resept saylarından qurulur və deaktiv həkimlərin
+  adını köhnə dövrlər üçün saxlayır.
+- **N5 — vahid satış mənbəyi:** bütün satış cəmləri `sales.py` modulundan
+  (`satis_ifadesi`, `satis_sahibi`, `satis_cemleri`) hesablanır: net satış = satışlar −
+  əks qeydlər; əks qeyd satışı edən istifadəçinin hesabından çıxır; yalnız aktiv
+  aptek/dərmanlar nəzərə alınır. `/stock` (`satilib`), `/reports/summary` (`cemi`,
+  `evvelki_cemi`, `son_6_ay`, menecer `iscilar`/`regionlar`) və `/history/export`
+  (Excel, region üzrə bütün istifadəçilər, başlıq `Dövr: {YYYY-MM | bütün tarix}`)
+  eyni düsturdan istifadə edir.
 
 ## Qeydlərin əks etdirilməsi (D5)
 
@@ -144,10 +171,12 @@ Testlər SQLite üzərində işləyir, real bazaya toxunmur:
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"   # Windows konsolunda "ə" çapı üçün vacibdir
 python test_fixes.py              # D1, D3–D7, D9: health, silinmiş endpointlər, reverse, audit, /stock from/to, AZ validasiya
-python test_stock_requests.py     # 21 unittest: stok tələbləri, tarixçə, Excel ixracı
+python test_stock_requests.py     # 23 unittest: stok tələbləri, tarixçə, Excel ixracı, N3 (deaktiv həkim/dərman/aptek), N5 (summary = stock = Excel)
 python test_auth.py               # auth smoke: login, /me, profil, şəkil, silinmiş endpointlər
 python test_n1_n2.py              # N1: 5 səhv cəhddən sonra 429; N2: şifrə sıfırlama/deaktivasiya köhnə tokeni ləğv edir
 ```
+
+Bu testlər `.github/workflows/tests.yml` vasitəsilə hər push/PR-də avtomatik də işləyir.
 
 ## Fayl xəritəsi
 
@@ -164,9 +193,10 @@ python test_n1_n2.py              # N1: 5 səhv cəhddən sonra 429; N2: şifrə
 | `routes_summary.py` | `GET /reports/summary` — qrafiklər üçün hazır cəmlər |
 | `routes_manager.py` | Menecer: işçilərin hesabatları, təsdiqlə/geri qaytar, geri qaytarmalar |
 | `routes_prices.py` | `GET/POST /prices` (cari qiymət + tarixçə) |
-| `routes_reference.py` | `/regions`, `/medicines`, `/doctors` |
+| `routes_reference.py` | `/regions`, `/medicines`, `/doctors` (yalnız aktivlər) |
 | `routes_stock_requests.py` | Stok tələbləri + bildirişlər |
-| `routes_history.py` | `/history`, Excel ixracı, əks qeydlər (`.../reverse`), `/history/audit` |
+| `routes_history.py` | `/history`, Excel ixracı (region üzrə bütün istifadəçilər), əks qeydlər (`.../reverse`), `/history/audit` |
+| `sales.py` | Vahid net satış mənbəyi (N5): `satis_ifadesi`, `satis_sahibi`, `satis_cemleri` — `/stock`, `/reports/summary`, `/history/export` üçün |
 | `seed_demo.py` | D8 demo məlumat skripti (yalnız boş cədvəllər) |
 | `migrate_*.py` | Miqrasiya skriptləri (təkrar işə salma təhlükəsizdir) |
 
