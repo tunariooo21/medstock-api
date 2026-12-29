@@ -18,6 +18,7 @@ from models import (
     User,
 )
 
+from routes_reference import derman_sirasi
 from routes_reports import ay_oxu, bu_ay
 
 router = APIRouter()
@@ -102,7 +103,7 @@ def hesabat_detali(hesabat_id: int, user: User = Depends(MENECER)):
             raise HTTPException(status_code=409, detail="Hesabat hələ göndərilməyib")
 
         butun = session.exec(select(Medicine).order_by(Medicine.id)).all()
-        sira = {d.id: i for i, d in enumerate(butun)}
+        sira = derman_sirasi(session)
         ad_xeritesi = {d.id: d.ad for d in butun}
 
         setirler = session.exec(

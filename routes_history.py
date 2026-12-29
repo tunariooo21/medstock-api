@@ -139,6 +139,36 @@ def tarixce_sorgula(
     return kartlar
 
 
+def tarixce_gorunur(session: Session, user: User, k: dict) -> bool:
+    """Tarixçədə qeydin cari istifadəçiyə görünüb-görünməməsi.
+
+    - admin: bütün qeydlər;
+    - nümayəndə: yalnız öz yaratdığı qeydlər və daxilolmalar (regionunda olsa
+      belə digər nümayəndənin qeydi, adı və fəaliyyəti görünmür);
+    - menecer: özü, manager_id-si özü olan işçilər və daxilolmalar (başqa
+      menecerin işçilərinin qeydləri görünmür).
+    """
+    if user.rol == "admin":
+        return True
+    yaradan_id = k.get("created_by")
+    if yaradan_id == user.id:
+        return True
+    yaradan = session.get(User, yaradan_id) if yaradan_id else None
+    if k["novu"] == "daxilolma":
+        if yaradan is None or yaradan.rol == "admin":
+            return True
+        if user.rol == "representative":
+            manager_id = user.manager_id
+            if yaradan.rol != "manager" or yaradan.id != manager_id:
+                return False
+            # Menecer öz işçisinin stok tələbini təsdiqləyəndə yaranan daxilolma
+            return True
+        return False
+    if user.rol == "manager" and yaradan is not None:
+        return yaradan.manager_id == user.id
+    return False
+
+
 @router.get("/history")
 def tarixce(
     region: int = Query(..., description="Region id"),
@@ -157,6 +187,8 @@ def tarixce(
         kartlar = tarixce_sorgula(session, region, point_id, ay)
         if novu is not None:
             kartlar = [k for k in kartlar if k["novu"] == novu]
+        # Nümayəndə başqa nümayəndənin qeydlərini (və adını) görməməlidir
+        kartlar = [k for k in kartlar if tarixce_gorunur(session, user, k)]
         mov_esas = set(
             session.exec(
                 select(M.esas_id).where(M.esas_id.is_not(None))
@@ -579,7 +611,8 @@ def audit_tarixce(
         if not nokte:
             raise HTTPException(status_code=404, detail="Qeyd tapılmadı")
 
-        # D6: əvvəlcə region, sonra menecer üçün öz işçiləri yoxlanılır
+        # D6: əvvəlcə region, sonra sahiblik yoxlanılır:
+        # nümayəndə yalnız öz qeydinə, menecer yalnız öz işçilərinin qeydlərinə baxır.
         if user.rol != "admin":
             if nokte.region_id not in istifadeci_regionlari(session, user):
                 raise HTTPException(
@@ -592,6 +625,11 @@ def audit_tarixce(
                         status_code=403,
                         detail="Yalnız öz işçilərinin qeydlərinə baxa bilərsən",
                     )
+            elif sahib_id != user.id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Yalnız öz qeydlərinin tarixçəsinə baxa bilərsən",
+                )
 
         setirler = session.exec(
             select(RecordAudit, User)

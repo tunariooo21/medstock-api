@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 from auth import rol_teleb_et
 from database import engine
 from models import Doctor, Medicine, Point, Prescription, StockMovement, User
-from routes_reference import istifadeci_regionlari
+from routes_reference import aktiv_dermanlar, derman_sirasi, istifadeci_regionlari
 from routes_reports import ay_oxu, bu_ay
 from sales import ay_araligi, bu_gun, satis_cemleri, satis_sahibi
 
@@ -109,11 +109,10 @@ def xulase(
             ).items()
         }
 
-        butun_dermanlar = session.exec(select(Medicine).order_by(Medicine.id)).all()
+        sira_xeritesi = derman_sirasi(session)
         dermanlar = []
-        for sira, d in enumerate(butun_dermanlar):  # sira /medicines ilə eynidir
-            if not d.active:
-                continue
+        for d in aktiv_dermanlar(session):  # sira /medicines ilə eynidir
+            sira = sira_xeritesi[d.id]
             cemi = cari_derman.get(d.id, 0)
             evvel = evvel_derman.get(d.id, 0)
             faiz = round((cemi - evvel) / evvel * 100, 1) if evvel > 0 else None

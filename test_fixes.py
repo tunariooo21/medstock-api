@@ -19,6 +19,8 @@ from models import (  # noqa: E402
     Clinic,
     Doctor,
     Medicine,
+    MonthlyReport,
+    MonthlyReportRow,
     Point,
     Prescription,
     RecordAudit,
@@ -27,6 +29,7 @@ from models import (  # noqa: E402
     User,
     UserRegion,
 )
+from routes_reports import bu_ay  # noqa: E402
 from routes_stock import bu_gun  # noqa: E402
 
 
@@ -219,11 +222,18 @@ class FixesTests(unittest.TestCase):
     def test_d6_audit_permissions(self):
         self.hereket(3, "satis", 5)
         self.hereket(4, "satis", 5, point_id=2)
+        self.hereket(5, "satis", 5)  # eyni regionda, eyni menecerin digər nümayəndəsi
         with Session(engine) as s:
             m1 = s.exec(select(StockMovement).where(StockMovement.created_by == 3)).first()
             m2 = s.exec(select(StockMovement).where(StockMovement.created_by == 4)).first()
+            m5 = s.exec(select(StockMovement).where(StockMovement.created_by == 5)).first()
         self.assertEqual(self.call("GET", f"/history/audit?entity=movement&entity_id={m1.id}", 3).status_code, 200)
         self.assertEqual(self.call("GET", f"/history/audit?entity=movement&entity_id={m1.id}", 1).status_code, 200)
+        # nümayəndə yalnız öz qeydinin auditinə baxır (eyni region və eyni menecer olsa da)
+        self.assertEqual(self.call("GET", f"/history/audit?entity=movement&entity_id={m1.id}", 5).status_code, 403)
+        self.assertEqual(self.call("GET", f"/history/audit?entity=movement&entity_id={m5.id}", 3).status_code, 403)
+        self.assertEqual(self.call("GET", f"/history/audit?entity=movement&entity_id={m5.id}", 5).status_code, 200)
+        self.assertEqual(self.call("GET", f"/history/audit?entity=movement&entity_id={m5.id}", 1).status_code, 200)
         # başqa region
         self.assertEqual(self.call("GET", f"/history/audit?entity=movement&entity_id={m2.id}", 3).status_code, 403)
         self.assertEqual(self.call("GET", f"/history/audit?entity=movement&entity_id={m2.id}", 1).status_code, 403)
@@ -277,6 +287,84 @@ class FixesTests(unittest.TestCase):
             r = self.call("GET", f"/stock?region=1&{q}", 3)
             self.assertEqual(r.status_code, 422, f"{q}: {r.text}")
             self.assertIsInstance(r.json()["detail"], str)
+
+
+    # ---------- Nümayəndə təcridi və dərman rəngləri ----------
+
+    def test_history_never_shows_other_representative_in_same_region(self):
+        bugun = bu_gun()
+        m3 = self.hereket(3, "satis", 4)  # Rep One (manager 1)
+        m5 = self.hereket(5, "satis", 6)  # Rep Three (manager 1, eyni region)
+        m_admin = self.hereket(6, "daxilolma", 100, bugun - timedelta(days=2))
+        with Session(engine) as s:
+            p5 = Prescription(
+                point_id=1, medicine_id=1, doctor_id=1, say=7, tarix=bugun, created_by=5
+            )
+            s.add(p5)
+            s.commit()
+            s.refresh(p5)
+            p5_id = p5.id
+
+        kart3 = self.call("GET", "/history?region=1", 3).json()
+        ids3 = {(k["entity"], k["id"]) for k in kart3}
+        self.assertIn(("movement", m3), ids3)
+        self.assertIn(("movement", m_admin), ids3)
+        self.assertNotIn(("movement", m5), ids3)
+        self.assertNotIn(("prescription", p5_id), ids3)
+        self.assertNotIn("Rep Three", {k["user_ad"] for k in kart3})
+
+        kart5 = self.call("GET", "/history?region=1", 5).json()
+        ids5 = {(k["entity"], k["id"]) for k in kart5}
+        self.assertIn(("movement", m5), ids5)
+        self.assertIn(("prescription", p5_id), ids5)
+        self.assertNotIn(("movement", m3), ids5)
+        self.assertNotIn("Rep One", {k["user_ad"] for k in kart5})
+
+        # menecer öz işçilərinin qeydlərini görür
+        kart1 = self.call("GET", "/history?region=1", 1).json()
+        ids1 = {(k["entity"], k["id"]) for k in kart1}
+        self.assertTrue({("movement", m3), ("movement", m5), ("prescription", p5_id)} <= ids1)
+
+    def test_medicine_color_index_is_sequential_for_active_medicines(self):
+        with Session(engine) as s:
+            s.add(Medicine(id=2, ad="Inactive med", active=False))
+            s.add(Medicine(id=3, ad="Active med 2"))
+            s.add(Medicine(id=4, ad="Active med 3"))
+            s.commit()
+        # aktivlər id sırası ilə 0,1,2; deaktivlər onlardan sonra
+        expected = {1: 0, 3: 1, 4: 2}
+        meds = self.call("GET", "/medicines", 3).json()
+        self.assertEqual([(m["id"], m["sira"]) for m in meds], [(1, 0), (3, 1), (4, 2)])
+
+        stock = self.call("GET", "/stock?region=1", 3).json()
+        self.assertEqual({d["medicine_id"]: d["sira"] for d in stock["cemi"]}, expected)
+        for p in stock["noqteler"]:
+            for d in p["dermanlar"]:
+                self.assertEqual(d["sira"], expected[d["medicine_id"]])
+
+        summary = self.call("GET", "/reports/summary?region=1", 3).json()
+        self.assertEqual({d["id"]: d["sira"] for d in summary["dermanlar"]}, expected)
+
+        opts = self.call("GET", "/stock-requests/options", 3).json()
+        self.assertEqual({m["id"]: m["sira"] for m in opts["medicines"]}, expected)
+        for item in opts["items"]:
+            self.assertEqual(item["sira"], expected[item["medicine_id"]])
+
+        # menecer hesabat detalları da eyni indeksi işlədir
+        with Session(engine) as s:
+            h = MonthlyReport(user_id=5, ay=bu_ay(), status="gonderildi", created_by=5)
+            s.add(h)
+            s.flush()
+            s.add(MonthlyReportRow(report_id=h.id, doctor_id=1, medicine_id=3, say=5))
+            s.add(MonthlyReportRow(report_id=h.id, doctor_id=1, medicine_id=4, say=7))
+            s.commit()
+            hid = h.id
+        detail = self.call("GET", f"/manager/reports/{hid}", 1)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(
+            {d["medicine_id"]: d["sira"] for d in detail.json()["dermanlar"]},
+            {3: 1, 4: 2},
+        )
 
 
 if __name__ == "__main__":

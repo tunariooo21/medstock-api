@@ -29,15 +29,36 @@ def regionlar(user: User = Depends(OXUYAN)):
         ]
 
 
+def derman_sirasi(session: Session) -> dict[int, int]:
+    """Dərman rəngi üçün sabit sıra: {medicine_id: sira}.
+
+    Aktiv dərmanlar 0-dan başlayan ardıcıl indeks alır (id sırası ilə), ona görə
+    iki aktiv dərman heç vaxt eyni rəngə düşmür (əvvəllər deaktiv dərmanlar
+    indeksi sürüşdürür və palette hüdudunda rəng təkrarlanırdı). Deaktiv
+    dərmanlar (köhnə hesabatlarda görünə bilər) aktivlərdən sonra gəlir.
+    """
+    butun = session.exec(select(Medicine).order_by(Medicine.id)).all()
+    siralanmis = sorted(butun, key=lambda d: (0 if d.active else 1, d.id))
+    return {d.id: i for i, d in enumerate(siralanmis)}
+
+
+def aktiv_dermanlar(session: Session) -> list[Medicine]:
+    return list(
+        session.exec(
+            select(Medicine).where(Medicine.active == True).order_by(Medicine.id)  # noqa: E712
+        ).all()
+    )
+
+
 @router.get("/medicines")
 def dermanlar(user: User = Depends(OXUYAN)):
-    """Aktiv dərmanlar. 'sira' rəngin sabit qalması üçündür: A həmişə eyni rəngdədir."""
+    """Aktiv dərmanlar. 'sira' rəngin sabit qalması üçündür: hər dərman həmişə eyni rəngdədir."""
     with Session(engine) as session:
-        hamisi = session.exec(select(Medicine).order_by(Medicine.id)).all()
+        sira = derman_sirasi(session)
+        aktiv = aktiv_dermanlar(session)
     return [
-        {"id": d.id, "ad": d.ad, "forma": d.forma, "sira": sira}
-        for sira, d in enumerate(hamisi)
-        if d.active
+        {"id": d.id, "ad": d.ad, "forma": d.forma, "sira": sira[d.id]}
+        for d in aktiv
     ]
 
 

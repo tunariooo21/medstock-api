@@ -18,7 +18,7 @@ from models import (
     StockMovement,
     User,
 )
-from routes_reference import istifadeci_regionlari
+from routes_reference import aktiv_dermanlar, derman_sirasi, istifadeci_regionlari
 from routes_reports import ay_oxu
 from sales import ay_araligi, ay_son_gunu, bu_gun, satis_ifadesi
 
@@ -146,8 +146,8 @@ def stok(
             raise HTTPException(status_code=403, detail="Bu region sənə təyin olunmayıb")
 
         # 'sira' /medicines ilə eynidir: dərmanın rəngi hər yerdə sabit qalır
-        butun = session.exec(select(Medicine).order_by(Medicine.id)).all()
-        dermanlar = [(sira, d) for sira, d in enumerate(butun) if d.active]
+        sira_xeritesi = derman_sirasi(session)
+        dermanlar = [(sira_xeritesi[d.id], d) for d in aktiv_dermanlar(session)]
         if medicine is not None:
             dermanlar = [(s, d) for s, d in dermanlar if d.id == medicine]
             if not dermanlar:

@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 from auth import cari_user, rol_teleb_et
 from database import engine
 from models import Medicine, Notification, Point, StockMovement, StockRequest, StockRequestRow, User
-from routes_reference import istifadeci_regionlari
+from routes_reference import aktiv_dermanlar, derman_sirasi, istifadeci_regionlari
 from routes_stock import asagi_hedd, bu_gun, derman_yoxla, nokte_yoxla, qaliq_ifadesi, status_tap
 
 router = APIRouter()
@@ -37,7 +37,8 @@ def secimler(session: Session, user: User) -> dict:
     noqteler = session.exec(
         select(Point).where(Point.region_id.in_(list(regionlar)), Point.active == True).order_by(Point.ad)
     ).all()
-    dermanlar = session.exec(select(Medicine).order_by(Medicine.id)).all()
+    dermanlar = aktiv_dermanlar(session)
+    sira_xeritesi = derman_sirasi(session)
     idler = [p.id for p in noqteler]
     qaliqlar = dict(
         ((pid, mid), int(q))
@@ -50,9 +51,8 @@ def secimler(session: Session, user: User) -> dict:
     hedd = asagi_hedd(session)
     items = []
     for p in noqteler:
-        for sira, d in enumerate(dermanlar):
-            if not d.active:
-                continue
+        for d in dermanlar:
+            sira = sira_xeritesi[d.id]
             qaliq = qaliqlar.get((p.id, d.id), 0)
             status = status_tap(qaliq, hedd)
             if status != "normal":
@@ -64,7 +64,7 @@ def secimler(session: Session, user: User) -> dict:
         "manager_ad": manager.ad if manager and manager.active and manager.rol == "manager" else None,
         "items": sorted(items, key=lambda i: (i["qaliq"], i["medicine_ad"], i["point_ad"])),
         "pharmacies": [{"id": p.id, "ad": p.ad, "region_ad": regionlar[p.region_id]} for p in noqteler if p.novu == "aptek"],
-        "medicines": [{"id": d.id, "ad": d.ad, "sira": s} for s, d in enumerate(dermanlar) if d.active],
+        "medicines": [{"id": d.id, "ad": d.ad, "sira": sira_xeritesi[d.id]} for d in dermanlar],
     }
 
 
@@ -81,8 +81,7 @@ def taleb_tap(session: Session, taleb_id: int, user: User) -> StockRequest:
 
 
 def taleb_cavabi(session: Session, taleb: StockRequest) -> dict:
-    dermanlar = session.exec(select(Medicine.id).order_by(Medicine.id)).all()
-    siralar = {mid: i for i, mid in enumerate(dermanlar)}
+    siralar = derman_sirasi(session)
     setirler = session.exec(
         select(StockRequestRow, Point, Medicine)
         .join(Point, StockRequestRow.point_id == Point.id)

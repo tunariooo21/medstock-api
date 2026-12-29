@@ -7,9 +7,9 @@ Canlı API: https://medstock-api-crkz.onrender.com
 
 ## Versiya və uyğunluq
 
-- Cari buraxılış: **API v1.1.0** (git tag `v1.1.0`)
-- Uyğun tətbiq: **Flutter tətbiqi v1.1.0** (git tag `v1.1.0`) — <https://github.com/tunariooo21/medstock-app>
-- **Tətbiq v1.1.0 ↔ API v1.1.0** birlikdə işləyir. Köhnə tətbiq v1.0.0 bu API ilə əsas funksiyalar üzrə işləyir, lakin N3–N5 dəyişikliklərinin tam görünüşü (deaktiv həkim/dərman/aptek dəyişikliklərinin dərhal əks olunması, oflayn zolaq, vahid satış cəmləri) üçün tətbiqi də v1.1.0-a yeniləyin.
+- Cari buraxılış: **API v1.1.1** (git tag `v1.1.1`)
+- Uyğun tətbiq: **Flutter tətbiqi v1.1.1** (git tag `v1.1.1`) — <https://github.com/tunariooo21/medstock-app>
+- **Tətbiq v1.1.1 ↔ API v1.1.1** birlikdə işləyir. Köhnə tətbiq v1.1.0 bu API ilə əsas funksiyalar üzrə işləyir, lakin nümayəndə təcridi, dərman rənglərinin unikallığı və yeni demo məlumatların tam görünüşü üçün tətbiqi də v1.1.1-ə yeniləyin.
 - Layihənin ümumi təsviri və hər iki repo linki: <https://github.com/tunariooo21/medstock> (orada yalnız README qalıb; kod bu repoda və `medstock-app`-dədir).
 - Canlı tətbiq: <https://tunariooo21.github.io/medstock-app/> · APK: <https://github.com/tunariooo21/medstock-app/releases/latest/download/MedStock.apk>
 
@@ -138,6 +138,31 @@ və SQLite ilə avtomatik işə salır. Testlər real bazaya toxunmur.
   (Excel, region üzrə bütün istifadəçilər, başlıq `Dövr: {YYYY-MM | bütün tarix}`)
   eyni düsturdan istifadə edir.
 
+## v1.1.1 dəyişiklikləri: nümayəndə təcridi, rənglər və demo məlumatlar
+
+- **Nümayəndə təcridi (`GET /history`):** nümayəndə yalnız öz yaratdığı qeydləri
+  (satış, geri qaytarma, resept), özünün və adminin/menecerinin `daxilolma`larını görür.
+  Eyni regionda işləyən başqa nümayəndənin qeydi, `user_ad`-ı və fəaliyyəti tarixçədə
+  görünmür. Menecer özü, `manager_id`-si özü olan işçilər və admin `daxilolma`larını
+  görür; başqa menecerin işçilərinin qeydləri görünmür. Admin hamısını görür.
+- **Audit icazəsi (`GET /history/audit`):** nümayəndə yalnız **öz** qeydinin auditinə
+  baxa bilir (başqa nümayəndənin qeydi → `403`, hətta eyni region və eyni menecer olsa
+  belə); menecer yalnız öz işçilərinin qeydlərinə; admin hamısına.
+- **Dərman rəngi (`sira`):** `sira` aktiv dərmanlar üzrə 0-dan ardıcıl indeksdir (id
+  sırası ilə); deaktiv dərmanların `sira`-sı onlardan sonra gəlir. `/medicines`, `/stock`,
+  `/reports/summary`, `/stock-requests/options`, stok tələbi cavabları və
+  `/manager/reports/{id}` eyni `derman_sirasi()` funksiyasından istifadə edir. Beləliklə
+  iki fərqli aktiv dərman heç vaxt eyni `sira`/rəng almır.
+- **Canlı baza (2026-12-29):** yalnız 6 real istifadəçi saxlanıldı (`mg.elvin`,
+  `rep.tunar`, `rep.rəsul`, `mg.tural`, `rep.ayxan`, `admin`); müvəqqəti test hesabları
+  (14–16) və onların bütün asılı məlumatları silindi. Sentyabr–dekabr 2026 üzrə stok
+  hərəkətləri (`daxilolma`, `satis`, `geri_qaytarma`) və reseptlər realistik yenidən
+  quruldu; hər ay/nöqtə/dərman/nümayəndə xanasında resept sayı satışdan çoxdur.
+  Bütün nümayəndələrin bütün aylar üzrə hesabatları **`qaralama`** statusundadır
+  (heç biri göndərilməyib, menecer yalnız göndərilmiş/geri qaytarılmış/təsdiqlənmiş
+  hesabatları görür). Noyabr 2026 hesabat sətirləri həkim × dərman üzrə realistik
+  saylardır. Ehtiyat nüsxə: `backup_before_cleanup_20261229.json` (lokal, repo xaricində).
+
 ## Qeydlərin əks etdirilməsi (D5)
 
 Stok hərəkətləri və reseptlər **dəyişdirilmir və silinmir**. Səhv qeyd üçün əks qeyd yaradılır:
@@ -152,7 +177,8 @@ Stok hərəkətləri və reseptlər **dəyişdirilmir və silinmir**. Səhv qeyd
   regionlarında; menecer yalnız öz işçilərinin (və özünün) qeydlərini öz regionlarında.
 - Hər əks əməliyyat `record_audits` cədvəlinə `action="reverse"` ilə yazılır.
   `GET /history/audit?entity=movement|prescription&entity_id=...` yalnız aidiyyəti olan
-  istifadəçilərə açıqdır (D6): region icazəsi, menecer üçün əlavə olaraq yalnız öz işçiləri.
+  istifadəçilərə açıqdır (D6 + v1.1.1): region icazəsi, nümayəndə üçün yalnız öz qeydi,
+  menecer üçün əlavə olaraq yalnız öz işçiləri.
 
 ## Stok tarix aralığı (D7)
 
@@ -170,7 +196,7 @@ Testlər SQLite üzərində işləyir, real bazaya toxunmur:
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"   # Windows konsolunda "ə" çapı üçün vacibdir
-python test_fixes.py              # D1, D3–D7, D9: health, silinmiş endpointlər, reverse, audit, /stock from/to, AZ validasiya
+python test_fixes.py              # 9 test: D1, D3–D7, D9 + nümayəndə təcridi (/history, /history/audit) + dərman rəngi (sira) unikallığı
 python test_stock_requests.py     # 23 unittest: stok tələbləri, tarixçə, Excel ixracı, N3 (deaktiv həkim/dərman/aptek), N5 (summary = stock = Excel)
 python test_auth.py               # auth smoke: login, /me, profil, şəkil, silinmiş endpointlər
 python test_n1_n2.py              # N1: 5 səhv cəhddən sonra 429; N2: şifrə sıfırlama/deaktivasiya köhnə tokeni ləğv edir
@@ -195,7 +221,7 @@ Bu testlər `.github/workflows/tests.yml` vasitəsilə hər push/PR-də avtomati
 | `routes_prices.py` | `GET/POST /prices` (cari qiymət + tarixçə) |
 | `routes_reference.py` | `/regions`, `/medicines`, `/doctors` (yalnız aktivlər) |
 | `routes_stock_requests.py` | Stok tələbləri + bildirişlər |
-| `routes_history.py` | `/history`, Excel ixracı (region üzrə bütün istifadəçilər), əks qeydlər (`.../reverse`), `/history/audit` |
+| `routes_history.py` | `/history` (nümayəndə yalnız öz qeydlərini, menecer öz işçilərini görür), Excel ixracı (region üzrə bütün istifadəçilər, ad göstərilmir), əks qeydlər (`.../reverse`), `/history/audit` (nümayəndə yalnız öz qeydi) |
 | `sales.py` | Vahid net satış mənbəyi (N5): `satis_ifadesi`, `satis_sahibi`, `satis_cemleri` — `/stock`, `/reports/summary`, `/history/export` üçün |
 | `seed_demo.py` | D8 demo məlumat skripti (yalnız boş cədvəllər) |
 | `migrate_*.py` | Miqrasiya skriptləri (təkrar işə salma təhlükəsizdir) |
