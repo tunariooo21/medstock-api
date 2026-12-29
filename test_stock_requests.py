@@ -248,15 +248,39 @@ class StockRequestTests(unittest.TestCase):
         self.assertEqual(returned["menecer_serhi"], "Please verify quantity")
         listed = self.call("GET", "/manager/reports", 1).json()["iscilar"][0]
         self.assertEqual((listed["status"], listed["cemi"]), ("geri_qaytarildi", 7))
+        # Menecerin şərhi yalnız nümayəndənin bildirişi kimi düşür.
+        notif = self.call("GET", "/notifications", 3).json()
+        self.assertEqual(notif["unread"], 1)
+        item = notif["items"][0]
+        self.assertEqual(
+            (item["kind"], item["request_id"], item["report_id"], item["message"], item["read"]),
+            ("hesabat_geri", None, rid, "Please verify quantity", False),
+        )
+        self.assertEqual(item["ay"], self.call("GET", "/reports/monthly").json()["ay"])
+        self.assertEqual(self.call("GET", "/notifications", 4).json()["items"], [])
+        self.assertEqual(self.call("GET", "/notifications", 1).json()["items"], [])
+        self.assertEqual(self.call("POST", f"/notifications/{item['id']}/read", 4).status_code, 404)
         body["setirler"][0]["say"] = 9
         self.assertEqual(self.call("PUT", f"/reports/monthly/{rid}", body=body).status_code, 200)
         self.assertEqual(self.call("POST", f"/reports/monthly/{rid}/submit").status_code, 200)
         listed = self.call("GET", "/manager/reports", 1).json()["iscilar"][0]
         self.assertEqual((listed["status"], listed["cemi"]), ("gonderildi", 9))
+        # Yenidən göndərilən hesabatın köhnə geri qaytarma bildirişi görünmür.
+        self.assertEqual(self.call("GET", "/notifications", 3).json(), {"unread": 0, "items": []})
+        # Növbəti geri qaytarma köhnə bildirişi əvəz edir (təkrar yığılmır).
+        self.assertEqual(self.call("POST", f"/manager/reports/{rid}/return", 1, {"serh": "Second review"}).status_code, 200)
+        notif = self.call("GET", "/notifications", 3).json()
+        self.assertEqual(notif["unread"], 1)
+        self.assertEqual(len(notif["items"]), 1)
+        self.assertEqual(notif["items"][0]["message"], "Second review")
+        self.assertEqual(self.call("POST", f"/notifications/{notif['items'][0]['id']}/read", 3).status_code, 200)
+        self.assertEqual(self.call("GET", "/notifications", 3).json()["unread"], 0)
+        self.assertEqual(self.call("POST", f"/reports/monthly/{rid}/submit").status_code, 200)
         self.assertEqual(self.call("GET", f"/manager/reports/{rid}", 1).json()["cemi"], 9)
         self.assertEqual(self.call("POST", f"/manager/reports/{rid}/approve", 1).status_code, 200)
         self.assertEqual(self.call("GET", "/manager/reports", 1).json()["iscilar"][0]["status"], "tesdiqlendi")
         self.assertEqual(self.call("POST", f"/manager/reports/{rid}/return", 1, {"serh": "Again"}).status_code, 409)
+        self.assertEqual(self.call("GET", "/notifications", 3).json()["items"], [])
 
     def test_acceptance_other_manager_cannot_read_or_decide(self):
         self.acceptance_fixture()

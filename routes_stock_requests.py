@@ -2,12 +2,12 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func
+from sqlalchemy import delete, exists, func, or_
 from sqlmodel import Session, select
 
 from auth import cari_user, rol_teleb_et
 from database import engine
-from models import Medicine, Notification, Point, StockMovement, StockRequest, StockRequestRow, User
+from models import Medicine, MonthlyReport, Notification, Point, StockMovement, StockRequest, StockRequestRow, User
 from routes_reference import aktiv_dermanlar, derman_sirasi, istifadeci_regionlari
 from routes_stock import asagi_hedd, bu_gun, derman_yoxla, nokte_yoxla, qaliq_ifadesi, status_tap
 
@@ -218,11 +218,32 @@ def taleb_qerari(taleb_id: int, data: QerarGiris, user: User = Depends(MENECER))
 
 
 def bildiris_sorgusu(user: User):
-    sorgu = select(Notification).join(StockRequest, Notification.request_id == StockRequest.id).join(User, StockRequest.user_id == User.id).where(
-        Notification.user_id == user.id, StockRequest.status != "qaralama")
+    """İstifadəçiyə aid görünən bildirişlər.
+
+    - Stok tələbi bildirişləri: nümayəndə öz tələbləri üzrə, menecer yalnız öz
+      işçilərinin tələbləri üzrə (tələb qaralama deyilsə).
+    - Hesabat geri qaytarılması bildirişləri: yalnız hesabatın sahibi nümayəndə
+      görür və hesabat yenidən göndərilənə qədər (status `geri_qaytarildi`).
+    """
+    taleb_var = select(StockRequest.id).where(
+        StockRequest.id == Notification.request_id,
+        StockRequest.status != "qaralama",
+    )
     if user.rol == "manager":
-        return sorgu.where(User.manager_id == user.id)
-    return sorgu.where(StockRequest.user_id == user.id)
+        taleb_var = taleb_var.join(User, StockRequest.user_id == User.id).where(
+            User.manager_id == user.id
+        )
+    else:
+        taleb_var = taleb_var.where(StockRequest.user_id == user.id)
+    sart = exists(taleb_var)
+    if user.rol == "representative":
+        hesabat_var = select(MonthlyReport.id).where(
+            MonthlyReport.id == Notification.report_id,
+            MonthlyReport.user_id == user.id,
+            MonthlyReport.status == "geri_qaytarildi",
+        )
+        sart = or_(sart, exists(hesabat_var))
+    return select(Notification).where(Notification.user_id == user.id, sart)
 
 
 @router.get("/notifications")
@@ -232,12 +253,27 @@ def bildirisler(user: User = Depends(cari_user)):
         unread = session.exec(select(func.count()).select_from(sorgu.where(Notification.read == False).subquery())).one()
         items = []
         for b in session.exec(sorgu.order_by(Notification.id.desc()).limit(100)).all():
-            taleb = session.get(StockRequest, b.request_id)
-            sahib = session.get(User, taleb.user_id)
-            manager = session.get(User, sahib.manager_id) if sahib.manager_id else None
-            items.append({"id": b.id, "request_id": b.request_id, "kind": b.kind,
-                          "user_ad": sahib.ad if b.kind == "submitted" else (manager.ad if manager else ""),
-                          "created_at": b.created_at.isoformat(), "read": b.read})
+            oge = {
+                "id": b.id,
+                "request_id": b.request_id,
+                "report_id": b.report_id,
+                "kind": b.kind,
+                "message": b.message,
+                "created_at": b.created_at.isoformat(),
+                "read": b.read,
+            }
+            if b.request_id is not None:
+                taleb = session.get(StockRequest, b.request_id)
+                sahib = session.get(User, taleb.user_id)
+                manager = session.get(User, sahib.manager_id) if sahib.manager_id else None
+                oge["user_ad"] = sahib.ad if b.kind == "submitted" else (manager.ad if manager else "")
+                oge["ay"] = None
+            else:
+                hesabat = session.get(MonthlyReport, b.report_id) if b.report_id else None
+                sahib = session.get(User, hesabat.user_id) if hesabat else None
+                oge["user_ad"] = sahib.ad if sahib else ""
+                oge["ay"] = hesabat.ay.strftime("%Y-%m") if hesabat else None
+            items.append(oge)
         return {"unread": unread, "items": items}
 
 

@@ -7,9 +7,9 @@ Canlı API: https://medstock-api-crkz.onrender.com
 
 ## Versiya və uyğunluq
 
-- Cari buraxılış: **API v1.1.1** (git tag `v1.1.1`)
-- Uyğun tətbiq: **Flutter tətbiqi v1.1.1** (git tag `v1.1.1`) — <https://github.com/tunariooo21/medstock-app>
-- **Tətbiq v1.1.1 ↔ API v1.1.1** birlikdə işləyir. Köhnə tətbiq v1.1.0 bu API ilə əsas funksiyalar üzrə işləyir, lakin nümayəndə təcridi, dərman rənglərinin unikallığı və yeni demo məlumatların tam görünüşü üçün tətbiqi də v1.1.1-ə yeniləyin.
+- Cari buraxılış: **API v1.1.2** (git tag `v1.1.2`)
+- Uyğun tətbiq: **Flutter tətbiqi v1.1.2** (git tag `v1.1.2`) — <https://github.com/tunariooo21/medstock-app>
+- **Tətbiq v1.1.2 ↔ API v1.1.2** birlikdə işləyir. Köhnə tətbiq v1.1.1 bu API ilə əsas funksiyalar üzrə işləyir, lakin 3 dəqiqəlik giriş bloku mesajı, işçilər qrafikində fərqli rənglər və digər v1.1.2 dəyişiklikləri üçün tətbiqi də v1.1.2-yə yeniləyin.
 - Layihənin ümumi təsviri və hər iki repo linki: <https://github.com/tunariooo21/medstock> (orada yalnız README qalıb; kod bu repoda və `medstock-app`-dədir).
 - Canlı tətbiq: <https://tunariooo21.github.io/medstock-app/> · APK: <https://github.com/tunariooo21/medstock-app/releases/latest/download/MedStock.apk>
 
@@ -69,6 +69,7 @@ python migrate_history.py        # record_audits cədvəli
 python migrate_stock_requests.py # stock_requests, notifications, user_photos
 python migrate_reversals.py      # D4+D5: esas_id/sebeb sahələri, password_resets silinir
 python migrate_token_versiya.py  # N2: users.token_versiya (köhnə tokenlərin ləğvi)
+python migrate_notifications_report.py # v1.1.2: hesabat bildirişi (report_id, message, hesabat_geri)
 ```
 
 SQLite bu miqrasiyaları dəstəkləmir (`ADD COLUMN IF NOT EXISTS` yoxdur); lokal SQLite
@@ -112,10 +113,10 @@ və SQLite ilə avtomatik işə salır. Testlər real bazaya toxunmur.
 ## Giriş limiti və tokenlərin ləğvi (N1, N2)
 
 - **N1 — brute-force limiti:** `POST /auth/login` üçün eyni login ilə (böyük/kiçik hərf
-  fərq etməz) 15 dəqiqə ərzində 5 səhv parol cəhdindən sonra 6-cı cəhd — parolu düzgün
-  olsa belə — `429` qaytarır:
-  `{"detail": "Çox sayda yanlış giriş cəhdi. 15 dəqiqə sonra yenidən cəhd edin"}`.
-  Uğurlu giriş sayğacı sıfırlayır; 15 dəqiqə keçəndə köhnə cəhdlər silinir.
+  fərq etməz) 3 dəqiqə ərzində 5 səhv parol cəhdindən sonra **5-ci cəhdin özü** — parolu
+  düzgün olsa belə sonrakı cəhdlər də — `429` qaytarır:
+  `{"detail": "Çox giriş cəhdi, zəhmət olmasa 3 dəqiqə gözləyin"}` və `Retry-After`
+  başlığı (saniyə). Uğurlu giriş sayğacı sıfırlayır; 3 dəqiqə keçəndə köhnə cəhdlər silinir.
   Sayğac proses yaddaşındadır (Render-də bir worker); server yenidən başlayanda sıfırlanır.
 - **N2 — token versiyası:** JWT-də `tv` (token_versiya) sahəsi var və hər sorğuda
   `users.token_versiya` ilə müqayisə olunur. Admin paneldə istifadəçinin şifrəsi
@@ -137,6 +138,24 @@ və SQLite ilə avtomatik işə salır. Testlər real bazaya toxunmur.
   `evvelki_cemi`, `son_6_ay`, menecer `iscilar`/`regionlar`) və `/history/export`
   (Excel, region üzrə bütün istifadəçilər, başlıq `Dövr: {YYYY-MM | bütün tarix}`)
   eyni düsturdan istifadə edir.
+
+## v1.1.2 dəyişiklikləri: giriş bloku, bildiriş və CORS
+
+- **Giriş bloku (N1):** 5 səhv paroldan sonra blok dərhal (5-ci cəhdin özündə) başlayır və
+  **3 dəqiqə** davam edir. Cavab: `429`, `detail = "Çox giriş cəhdi, zəhmət olmasa 3 dəqiqə
+  gözləyin"`, `Retry-After` başlığı. Tətbiq bu mesajı giriş ekranında göstərir.
+- **Hesabatın geri qaytarılması bildirişi:** `POST /manager/reports/{id}/return` menecerin
+  şərhini nümayəndə üçün `notifications` cədvəlinə `kind = "hesabat_geri"`, `report_id`,
+  `message = şərh` ilə yazır. `GET /notifications` yalnız hesabat `geri_qaytarildi`
+  statusunda olarkən bu bildirişi qaytarır (`request_id` boş, `ay` və `message` əlavə
+  sahələrlə); nümayəndə hesabatı yenidən göndərəndə bildiriş avtomatik görünməz olur,
+  təkrar geri qaytarma köhnəni əvəz edir. Stok bildirişlərinin qaydaları dəyişməyib.
+- **CORS (GitHub Pages):** `allow_origin_regex`-ə `https://*.github.io` əlavə edildi
+  (əvvəl yalnız localhost, 127.0.0.1 və `*.netlify.app` var idi). Bunsuz brauzerdə
+  `https://tunariooo21.github.io`-dan gələn giriş sorğusu 400 ilə bloklanır və tətbiq
+  səhvən "İnternet bağlantısı yoxdur" göstərirdi. İcazəsiz origin-lərə yenə
+  `access-control-allow-origin` qaytarılmır.
+- **Demo məlumatlara toxunulmayıb:** baza və hesabatlar v1.1.1-dəki vəziyyətdə qalır.
 
 ## v1.1.1 dəyişiklikləri: nümayəndə təcridi, rənglər və demo məlumatlar
 

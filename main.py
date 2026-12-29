@@ -21,7 +21,8 @@ app = FastAPI(title="MedStock API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"(http://(localhost|127\.0\.0\.1)(:\d+)?|https://[a-z0-9-]+\.netlify\.app)",
+    # GitHub Pages (web tətbiq) və Netlify preview + yerli inkişaf.
+    allow_origin_regex=r"(http://(localhost|127\.0\.0\.1)(:\d+)?|https://[a-z0-9-]+\.netlify\.app|https://[a-z0-9-]+\.github\.io)",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -104,7 +105,9 @@ async def http_xetasi(request: Request, exc: StarletteHTTPException):
         "Forbidden",
     ):
         detail = _STANDART_XETALAR.get(exc.status_code, "Sorğu yerinə yetirilmədi")
-    return JSONResponse(status_code=exc.status_code, content={"detail": detail})
+    return JSONResponse(
+        status_code=exc.status_code, content={"detail": detail}, headers=exc.headers
+    )
 
 
 app.include_router(auth_router)

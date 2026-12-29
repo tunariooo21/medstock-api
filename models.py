@@ -292,13 +292,19 @@ class Notification(SQLModel, table=True):
     __tablename__ = "notifications"
     __table_args__ = (
         UniqueConstraint("user_id", "request_id", "kind", name="uq_request_notification"),
-        CheckConstraint("kind IN ('submitted', 'gozleyir', 'tesdiqlendi')", name="ck_notification_kind"),
+        CheckConstraint(
+            "kind IN ('submitted', 'gozleyir', 'tesdiqlendi', 'hesabat_geri')",
+            name="ck_notification_kind",
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="users.id", index=True)
-    request_id: int = Field(foreign_key="stock_requests.id", index=True)
+    request_id: int | None = Field(default=None, foreign_key="stock_requests.id", index=True)
+    # Hesabat geri qaytarılması bildirişi üçün (request_id boş olur)
+    report_id: int | None = Field(default=None, foreign_key="monthly_reports.id", index=True)
     kind: str
+    message: str | None = None
     read: bool = False
     created_at: datetime = yaradilma_vaxti()
 

@@ -2,7 +2,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func
+from sqlalchemy import case, delete, func
 from sqlmodel import Session, select
 
 from auth import rol_teleb_et
@@ -20,6 +20,7 @@ from models import (
 
 from routes_reference import derman_sirasi
 from routes_reports import ay_oxu, bu_ay
+from models import Notification
 
 router = APIRouter()
 MENECER = rol_teleb_et("manager")
@@ -190,6 +191,22 @@ def geri_qaytar(
         hesabat.status = "geri_qaytarildi"
         hesabat.menecer_serhi = serh
         session.add(hesabat)
+        # Menecerin şərhi nümayəndəyə bildiriş kimi düşür (başqa yerdə göstərilmir).
+        # Eyni hesabat üçün əvvəlki geri qaytarma bildirişi varsa, yenisi ilə əvəz olunur.
+        session.execute(
+            delete(Notification).where(
+                Notification.report_id == hesabat.id,
+                Notification.kind == "hesabat_geri",
+            )
+        )
+        session.add(
+            Notification(
+                user_id=hesabat.user_id,
+                report_id=hesabat.id,
+                kind="hesabat_geri",
+                message=serh,
+            )
+        )
         session.commit()
         return {"id": hesabat.id, "status": hesabat.status}
 

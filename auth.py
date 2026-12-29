@@ -28,9 +28,11 @@ if not GIZLI_ACAR:
 ALQORITM = "HS256"
 TOKEN_MUDDETI = timedelta(days=7)
 
-# N1: eyni login üçün 15 dəqiqədə 5 səhv şifrə cəhdindən sonra 429
+# N1: eyni login üçün 3 dəqiqə ərzində 5 səhv şifrə cəhdindən sonra 429 (5-ci cəhdin
+# özündən etibarən blok işləyir və ekranda 3 dəqiqə gözləmək təklif olunur)
 GIRIS_MAX_CEHD = 5
-GIRIS_PENCERE_SANIYE = 15 * 60
+GIRIS_PENCERE_SANIYE = 3 * 60
+GIRIS_BLOK_METNI = "Çox giriş cəhdi, zəhmət olmasa 3 dəqiqə gözləyin"
 _giris_cehdleri: dict[str, list[float]] = {}
 _giris_kilidi = threading.Lock()
 
@@ -74,7 +76,7 @@ def _vaxti_temizle(vaxtlar: list[float], indi: float) -> list[float]:
 
 
 def _giris_limiti_yoxla(acar: str) -> None:
-    """Həmin login üçün son 15 dəqiqədə 5 səhv cəhd olubsa 429 qaytarır."""
+    """Həmin login üçün son 3 dəqiqədə 5 səhv cəhd olubsa 429 qaytarır."""
     indi = time.monotonic()
     with _giris_kilidi:
         vaxtlar = _vaxti_temizle(_giris_cehdleri.get(acar, []), indi)
@@ -83,9 +85,11 @@ def _giris_limiti_yoxla(acar: str) -> None:
         else:
             _giris_cehdleri.pop(acar, None)
         if len(vaxtlar) >= GIRIS_MAX_CEHD:
+            qalan = max(1, int(GIRIS_PENCERE_SANIYE - (indi - vaxtlar[0])) + 1)
             raise HTTPException(
                 status_code=429,
-                detail="Çox sayda yanlış giriş cəhdi. 15 dəqiqə sonra yenidən cəhd edin",
+                detail=GIRIS_BLOK_METNI,
+                headers={"Retry-After": str(qalan)},
             )
 
 
@@ -195,6 +199,9 @@ def login(data: LoginData):
         ).first()
         if not user or not user.active or not parol_yoxla(data.parol, user.parol_hash):
             _giris_ugursuz(acar)
+            # 5-ci səhv cəhdin özündə blok başlayır: istifadəçi dərhal 429 və
+            # "3 dəqiqə gözləyin" mesajını görür.
+            _giris_limiti_yoxla(acar)
             raise HTTPException(status_code=401, detail="Login və ya şifrə yanlışdır")
         _giris_ugurlu(acar)
         return {"token": token_yarat(user)}

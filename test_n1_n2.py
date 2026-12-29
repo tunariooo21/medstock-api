@@ -1,6 +1,6 @@
 """N1 + N2 yoxlama testləri (SQLite, təcrid olunmuş).
 
-N1: eyni login ilə 15 dəqiqədə 5 səhv paroldan sonra 429.
+N1: eyni login ilə 3 dəqiqə ərzində 5 səhv paroldan sonra 429 (5-ci cəhdin özündən).
 N2: admin şifrəni sıfırlayanda / istifadəçini deaktiv edəndə köhnə token 401.
 """
 
@@ -50,15 +50,26 @@ class N1N2Tests(unittest.TestCase):
 
     # ---------- N1 ----------
 
-    def test_n1_sixth_wrong_or_right_attempt_gets_429(self):
-        for i in range(5):
+    def test_n1_fifth_wrong_or_right_attempt_gets_429(self):
+        for i in range(4):
             r = self.client.post("/auth/login", json={"login": "rep1", "parol": "yanlis-parol"})
             self.assertEqual(r.status_code, 401, f"{i + 1}-ci cəhd: {r.text}")
             self.assertIn("yanlışdır", r.json()["detail"])
 
+        # 5-ci səhv cəhdin özündə blok başlayır və 3 dəqiqə gözləmə mesajı qayıdır
+        besinci = self.client.post("/auth/login", json={"login": "rep1", "parol": "yanlis-parol"})
+        self.assertEqual(besinci.status_code, 429, besinci.text)
+        self.assertEqual(
+            besinci.json()["detail"],
+            "Çox giriş cəhdi, zəhmət olmasa 3 dəqiqə gözləyin",
+        )
+        self.assertIn("Retry-After", besinci.headers)
+        self.assertLessEqual(int(besinci.headers["Retry-After"]), 180)
+        self.assertGreater(int(besinci.headers["Retry-After"]), 0)
+
         altinci = self.client.post("/auth/login", json={"login": "rep1", "parol": "yanlis-parol"})
         self.assertEqual(altinci.status_code, 429, altinci.text)
-        self.assertIn("Çox sayda", altinci.json()["detail"])
+        self.assertEqual(altinci.json()["detail"], besinci.json()["detail"])
 
         # Blok aktivkən düzgün parol da qəbul olunmur
         duzgun = self.client.post("/auth/login", json={"login": "rep1", "parol": PAROL})
@@ -78,8 +89,8 @@ class N1N2Tests(unittest.TestCase):
         self.assertEqual(
             self.client.post("/auth/login", json={"login": "rep1", "parol": PAROL}).status_code, 200
         )
-        # Uğurlu giriş sayğacı sıfırladı: yenə 5 cəhd imkanı var
-        for _ in range(5):
+        # Uğurlu giriş sayğacı sıfırladı: yenə 4 cəhd 401, 5-ci 429
+        for _ in range(4):
             self.assertEqual(
                 self.client.post("/auth/login", json={"login": "rep1", "parol": "yanlis"}).status_code,
                 401,
@@ -88,22 +99,45 @@ class N1N2Tests(unittest.TestCase):
             self.client.post("/auth/login", json={"login": "rep1", "parol": "yanlis"}).status_code, 429
         )
 
-    def test_n1_window_expires_after_15_minutes(self):
-        for _ in range(5):
+    def test_n1_window_expires_after_3_minutes(self):
+        for i in range(5):
             self.assertEqual(
                 self.client.post("/auth/login", json={"login": "rep1", "parol": "yanlis"}).status_code,
-                401,
+                401 if i < 4 else 429,
             )
         self.assertEqual(
             self.client.post("/auth/login", json={"login": "rep1", "parol": PAROL}).status_code, 429
         )
-        # 15 dəqiqədən köhnə cəhdlər silinir
+        self.assertEqual(auth_mod.GIRIS_PENCERE_SANIYE, 180)
+        self.assertEqual(auth_mod.GIRIS_BLOK_METNI, "Çox giriş cəhdi, zəhmət olmasa 3 dəqiqə gözləyin")
+        # 3 dəqiqədən köhnə cəhdlər silinir
         kohne = time.monotonic() - auth_mod.GIRIS_PENCERE_SANIYE - 1
         with auth_mod._giris_kilidi:
             auth_mod._giris_cehdleri["rep1"] = [kohne] * 5
         self.assertEqual(
             self.client.post("/auth/login", json={"login": "rep1", "parol": PAROL}).status_code, 200
         )
+
+    def test_cors_allows_github_pages_and_blocks_unknown_origin(self):
+        def preflight(origin):
+            return self.client.options(
+                "/auth/login",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+
+        ok = preflight("https://tunariooo21.github.io")
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(ok.headers.get("access-control-allow-origin"), "https://tunariooo21.github.io")
+        netlify = preflight("https://medstock-preview.netlify.app")
+        self.assertEqual(netlify.headers.get("access-control-allow-origin"), "https://medstock-preview.netlify.app")
+        local = preflight("http://127.0.0.1:8080")
+        self.assertEqual(local.headers.get("access-control-allow-origin"), "http://127.0.0.1:8080")
+        bad = preflight("https://evil.example")
+        self.assertNotIn("access-control-allow-origin", bad.headers)
 
     # ---------- N2 ----------
 
